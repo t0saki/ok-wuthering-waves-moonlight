@@ -26,11 +26,13 @@ class TestGameLauncher(unittest.TestCase):
         data = json.dumps(state).encode('utf-8')
         self.state_path.write_bytes(base64.b64encode(bytes(value ^ 0x63 for value in data)))
 
-    def test_windows_config_registers_launch_arguments_callback(self):
-        self.assertIs(
-            config.config['windows']['launch_arguments'],
-            game_launcher.get_game_launch_arguments,
-        )
+    def test_windows_config_uses_moonlight_without_local_launcher_callback(self):
+        exe = config.config['windows']['exe']
+        self.assertIn(exe, ('Moonlight.exe', ['Moonlight.exe']))
+        self.assertEqual('SDL_app', config.config['windows']['hwnd_class'])
+        self.assertFalse(config.config['windows']['start_exe'])
+        self.assertNotIn('launch_arguments', config.config['windows'])
+        self.assertNotIn('calculate_pc_exe_path', config.config['windows'])
 
     def test_game_package_option_is_removed(self):
         self.assertNotIn('Game Package', config.basic_config_option.default_config)

@@ -17,12 +17,37 @@ class MouseResetTask(TriggerTask):
         self.description = "Turn on if you mouse jumps around"
         self.mouse_pos = None
 
+    def is_moonlight(self):
+        try:
+            from src.moonlight_config import is_moonlight_target
+        except ImportError:
+            return False
+        executor = getattr(self, '_executor', None)
+        if executor is None:
+            try:
+                executor = getattr(self, 'executor', None)
+            except Exception:
+                executor = None
+        device_manager = getattr(executor, 'device_manager', None) if executor is not None else None
+        interaction = getattr(executor, 'interaction', None) if executor is not None else None
+        app_config = getattr(executor, 'config', None) if executor is not None else None
+        try:
+            hwnd = getattr(self, 'hwnd', None)
+        except Exception:
+            hwnd = None
+        return is_moonlight_target(
+            device_manager=device_manager,
+            hwnd_window=hwnd,
+            interaction=interaction,
+            app_config=app_config,
+        )
+
     def enable(self):
         super().enable()
         self.run()
 
     def run(self):
-        if not self.enabled or self.is_browser():
+        if not self.enabled or self.is_browser() or self.is_moonlight():
             return
         logger.debug('schedule mouse reset')
         self.post_mouse_reset(0.01)
@@ -32,7 +57,7 @@ class MouseResetTask(TriggerTask):
             self.handler.post(self.mouse_reset, delay, remove_existing=True)
 
     def mouse_reset(self):
-        if not self.enabled or self.is_browser():
+        if not self.enabled or self.is_browser() or self.is_moonlight():
             return
         try:
             import win32api

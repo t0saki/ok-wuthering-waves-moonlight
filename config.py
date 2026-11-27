@@ -1,10 +1,14 @@
 import os
 import re
+import sys
 from pathlib import Path
 
-from ok import Box, ConfigOption, Icon
+from ok import Box, ConfigOption, Icon, og
+from ok.util.config import Config
 from ok.util.GlobalConfig import create_basic_options
-from src.game_launcher import get_game_launch_arguments
+from src.config_migration import migrate_host_okww_configs
+from src.interaction import MoonlightInteraction
+from src.moonlight_config import moonlight_config_option
 from src.task.process_feature import process_feature
 from src.task.task_icons import task_icon
 
@@ -156,6 +160,48 @@ monthly_card_config_option = ConfigOption('Monthly Card Config', {
     'Monthly Card Time': 'Your computer\'s local time when the monthly card will popup, hour in (1-24)'
 })
 
+_migrated_config_folders: set[str] = set()
+
+
+def _is_test_environment() -> bool:
+    if 'pytest' in sys.modules or 'unittest' in sys.modules:
+        return True
+    if os.environ.get('PYTEST_CURRENT_TEST'):
+        return True
+    app_cfg = getattr(og, 'config', None)
+    if isinstance(app_cfg, dict) and app_cfg.get('check_mutex') is False:
+        return True
+    return False
+
+
+def ensure_host_configs_migrated(
+    config_folder: str | Path | None = None,
+    *,
+    source_dir: str | Path | None = None,
+    force: bool = False,
+) -> list[str]:
+    """Seed `config_folder` from an existing host ok-ww install before Config JSONs load."""
+    if not force and _is_test_environment():
+        return []
+    folder = Path(config_folder or getattr(Config, 'config_folder', None) or 'configs')
+    try:
+        key = str(folder.resolve()).casefold()
+    except OSError:
+        key = os.path.abspath(str(folder)).casefold()
+    if not force and key in _migrated_config_folders:
+        return []
+    _migrated_config_folders.add(key)
+    return migrate_host_okww_configs(folder, source_dir=source_dir)
+
+
+class _GlobalConfigOptions(list):
+    """Triggers one-time host ok-ww config migration right as OK initializes GlobalConfig."""
+
+    def __iter__(self):
+        ensure_host_configs_migrated()
+        return super().__iter__()
+
+
 config = {
     'debug': False,  # Optional, default: False
     'custom_tasks': True,
@@ -178,7 +224,13 @@ config = {
     'config_folder': 'configs',
     'blur_area': blur_area,
     'gui_icon': 'icons/icon.png',
-    'global_configs': [basic_config_option, key_config_option, char_config_option, monthly_card_config_option],
+    'global_configs': _GlobalConfigOptions([
+        basic_config_option,
+        moonlight_config_option,
+        key_config_option,
+        char_config_option,
+        monthly_card_config_option,
+    ]),
     'ocr': {
         'lib': 'onnxocr',
         'auto_simplify': True,
@@ -207,28 +259,13 @@ config = {
                              'garden_get_confirm_gray', 'the_garden_max', 'garden_shop_close', 'garden_new_stage',
                              'a_garden_restart', 'suisui_forte2', 'e_forte', 'f_break_full']
     },
-    'windows': {  # required  when supporting windows game
-        'top_hwnd_class': [re.compile('CAgreementDlg'), re.compile('CLoginDlg_P_'),
-                           'CefBrowserWindow', 'Chrome_RenderWidgetHostHWND', '#32770',
-                           re.compile('CNativeLoginDlg'), 'Static', 'ComboBox', 'ComboLBox', 'Button'
-                           ],
-        'calculate_pc_exe_path': calculate_pc_exe_path,
-        'launch_arguments': get_game_launch_arguments,
-        'exe': 'Client-Win64-Shipping.exe',
-        'hwnd_class': 'UnrealWindow',
-        'interaction': ['PostMessage', 'Pynput'],
-        'capture_method': ['WGC', 'WGC_HDR','BitBlt_RenderFull'],  # Windows版本支持的话, 优先使用WGC, 否则使用BitBlt_Full
-        'check_hdr': False,
-        'force_no_hdr': False,
+    'windows': {
+        'exe': 'Moonlight.exe',
+        'hwnd_class': 'SDL_app',
+        'start_exe': False,
+        'interaction': [MoonlightInteraction, 'Pynput'],
+        'capture_method': ['WGC', 'WGC_HDR', 'BitBlt_RenderFull'],
         'check_auto_hdr': True,
-        'check_night_light': True,
-        'force_no_night_light': False,
-    },
-    # Optional: run the PC game in a Windows child session so tasks never move the
-    # user's own mouse or keyboard. Uses the 'windows' settings above to find the game.
-    'child_session': {
-        'resolution': (1920, 1080),
-        'nick': 'Wuthering Waves (Child Session)',
     },
     'browser': {
         'url': 'https://mc.kurogames.com/cloud/#/',
@@ -275,7 +312,7 @@ config = {
     </p>
 """,
     'screenshots_folder': "screenshots",
-    'gui_title': 'OK-WW',  # Optional
+    'gui_title': 'OK-WW (Moonlight)',
     'game_name': 'Wuthering Waves',
     # 'coco_feature_folder': get_path(__file__, 'assets/coco_feature'),  # required if using feature detection
     'log_file': 'logs/ok-ww.log',  # Optional, auto rotating every day

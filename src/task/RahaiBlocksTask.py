@@ -149,7 +149,11 @@ class RahaiBlocksTask(BaseTask):
         stages = self.wait_until(self._stage_list, time_out=5)
         if not stages:
             raise RuntimeError("请先打开简体中文的「拉海洛方块·逆转」活动关卡列表。")
-        interaction = PynputInteraction(self.executor.device_manager.capture_method, self.hwnd)
+        interaction = (
+            self.executor.interaction
+            if isinstance(self.executor.interaction, PynputInteraction)
+            else PynputInteraction(self.executor.device_manager.capture_method, self.hwnd)
+        )
         if not interaction.clickable():
             self.hwnd.bring_to_front()
             if not self.wait_until(interaction.clickable, time_out=3):

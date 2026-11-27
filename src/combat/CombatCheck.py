@@ -26,6 +26,15 @@ CLOUD_RETARGET_INTERVAL = 0.8
 CLOUD_HEALTH_BAR_FILL = 0.6
 
 
+def _is_stream_tolerant(task) -> bool:
+    use_fn = getattr(task, 'use_stream_tolerance', None)
+    if callable(use_fn):
+        res = use_fn()
+        if isinstance(res, bool):
+            return res
+    return BaseWWTask.use_stream_tolerance(task)
+
+
 class CombatCheck(BaseWWTask):
 
     def __init__(self, *args, **kwargs):
@@ -169,8 +178,8 @@ class CombatCheck(BaseWWTask):
                 self.last_in_realm_not_combat = 0
                 return self.scene.set_in_combat()
             has_health = self.check_health_bar()
-            if self.is_browser() and self.cloud_health_bar_grace(has_health):
-                # 云游戏: 未锁定但敌人血条仍在(或刚消失不久)即视为战斗中,
+            if _is_stream_tolerant(self) and self.cloud_health_bar_grace(has_health):
+                # 云游戏/串流: 未锁定但敌人血条仍在(或刚消失不久)即视为战斗中,
                 # 且要先于结束条件判断, 避免技能特效/血条闪烁让声骸识别误判战斗结束
                 self.last_in_realm_not_combat = 0
                 return self.scene.set_in_combat()
@@ -278,7 +287,7 @@ class CombatCheck(BaseWWTask):
     def get_target_names(self):
         has_name = 'has_target'
         no_name = 'no_target'
-        if self.is_browser():
+        if _is_stream_tolerant(self):
             has_name += '_cloud'
             no_name += '_cloud'
         elif self.width == 1600:
@@ -292,7 +301,7 @@ class CombatCheck(BaseWWTask):
         return False
 
     def has_target(self, double_check=False):
-        if self.is_browser():
+        if _is_stream_tolerant(self):
             return self.cloud_has_target()
         threshold = 0.6
         has_name, no_name = self.get_target_names()
@@ -353,8 +362,8 @@ class CombatCheck(BaseWWTask):
         return ratio is not None and ratio >= CLOUD_LOCK_GOLD_RATIO
 
     def target_visible(self):
-        """PC 看锁定图标; 云游戏锁定图标或敌人血条(如 boss 入场后出现)任一可见即可。"""
-        if self.is_browser():
+        """PC 看锁定图标; 云游戏/串流锁定图标或敌人血条(如 boss 入场后出现)任一可见即可。"""
+        if _is_stream_tolerant(self):
             return self.has_target() or self.check_health_bar()
         return self.has_target()
 
@@ -370,7 +379,7 @@ class CombatCheck(BaseWWTask):
                 start = time.time()
                 health_lost_start = None
                 while time.time() - start < timeout:
-                    self.middle_click(interval=CLOUD_RETARGET_INTERVAL if self.is_browser() else 0.2)
+                    self.middle_click(interval=CLOUD_RETARGET_INTERVAL if _is_stream_tolerant(self) else 0.2)
                     if self.target_visible():
                         return True
                     self.next_frame()
@@ -395,10 +404,10 @@ class CombatCheck(BaseWWTask):
             max_height = min_height * 3
             min_width = self.width_of_screen(100 / 3840)
 
-        browser = self.is_browser()
+        stream_tolerant = _is_stream_tolerant(self)
         boxes = find_color_rectangles(self.frame, enemy_health_color_red, min_width, min_height,
-                                       max_height=max_height, threshold=CLOUD_HEALTH_BAR_FILL if browser else 0.95)
-        if browser:
+                                       max_height=max_height, threshold=CLOUD_HEALTH_BAR_FILL if stream_tolerant else 0.95)
+        if stream_tolerant:
             # 放宽颜色填充后仍要求横向条形, 排除伤害数字和零散红色特效。
             boxes = [box for box in boxes if box.width >= box.height * 3]
 
@@ -406,11 +415,11 @@ class CombatCheck(BaseWWTask):
             self.draw_boxes('enemy_health_bar_red', boxes, color='blue')
             return True
         else:
-            # 云游戏视频压缩会让少量血条像素偏离颜色范围, 放宽填充比例
+            # 云游戏/串流视频压缩会让少量血条像素偏离颜色范围, 放宽填充比例
             boxes = find_color_rectangles(self.frame, boss_health_color, min_width, min_height * 1.3,
                                           box=self.box_of_screen(1269 / 3840, 58 / 2160, 2533 / 3840, 200 / 2160,
                                                                  hcenter=True, vcenter=True),
-                                          threshold=0.85 if self.is_browser() else 0.95)
+                                          threshold=0.85 if stream_tolerant else 0.95)
             if len(boxes) == 1:
                 self.boss_health_box = boxes[0]
                 self.boss_health_box.width = 10

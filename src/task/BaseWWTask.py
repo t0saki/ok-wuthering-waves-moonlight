@@ -12,6 +12,12 @@ from ok.core.events import communicate
 import cv2
 
 from src.Labels import Labels
+from src.moonlight_config import (
+    get_moonlight_config,
+    is_moonlight_target,
+    is_moonlight_windows_config,
+    moonlight_config_option,
+)
 from src.scene.WWScene import WWScene
 
 logger = Logger.get_logger(__name__)
@@ -43,12 +49,100 @@ class BaseWWTask(BaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.moonlight_config = self._load_moonlight_global_config()
         self.monthly_card_config = self.get_global_config('Monthly Card Config')
         self.char_config = self.get_global_config('Character Config')
         self.key_config = self.get_global_config('Game Hotkey')  # 游戏热键配置
         self.next_monthly_card_start = 0
         self.login_screen_visible = False
         self.scene: WWScene | None = None
+
+    def _load_moonlight_global_config(self):
+        try:
+            cfg = self.get_global_config(moonlight_config_option)
+            return cfg if isinstance(cfg, dict) else None
+        except Exception:
+            return None
+
+    def _executor_or_none(self):
+        executor = getattr(self, '_executor', None)
+        if executor is None:
+            try:
+                executor = getattr(self, 'executor', None)
+            except Exception:
+                executor = None
+        return executor
+
+    def _is_moonlight_configured(self):
+        executor = BaseWWTask._executor_or_none(self)
+        app_cfg = getattr(executor, 'config', None) if executor is not None else None
+        if isinstance(app_cfg, dict):
+            return is_moonlight_windows_config(app_cfg)
+        return is_moonlight_windows_config()
+
+    def is_moonlight(self):
+        executor = BaseWWTask._executor_or_none(self)
+        device_manager = getattr(executor, 'device_manager', None) if executor is not None else None
+        interaction = getattr(executor, 'interaction', None) if executor is not None else None
+        app_config = getattr(executor, 'config', None) if executor is not None else None
+        try:
+            hwnd = getattr(self, 'hwnd', None)
+        except Exception:
+            hwnd = None
+        return is_moonlight_target(
+            device_manager=device_manager,
+            hwnd_window=hwnd,
+            interaction=interaction,
+            app_config=app_config,
+        )
+
+    def use_stream_tolerance(self):
+        is_browser_fn = getattr(self, 'is_browser', None)
+        if callable(is_browser_fn) and is_browser_fn() is True:
+            return True
+        is_moonlight_fn = getattr(self, 'is_moonlight', None)
+        moonlight = is_moonlight_fn() if callable(is_moonlight_fn) else None
+        if not isinstance(moonlight, bool):
+            moonlight = BaseWWTask.is_moonlight(self)
+        if moonlight is True:
+            return bool(get_moonlight_config(self).get('Stream Compression Tolerance', True))
+        return False
+
+    def tr(self, message):
+        app = getattr(self, '_app', None)
+        return message if app is None else app.tr(message)
+
+    @property
+    def exit_after_task(self):
+        if self.is_moonlight() or self._is_moonlight_configured():
+            return False
+        return getattr(self, '_exit_after_task', False)
+
+    @exit_after_task.setter
+    def exit_after_task(self, value):
+        self._exit_after_task = bool(value)
+
+    def add_exit_after_config(self):
+        # Never expose or persist 'Exit After Task' in Moonlight mode so Moonlight.exe
+        # and the app cannot be terminated after a task completes.
+        if self._is_moonlight_configured():
+            self.default_config.pop('Exit After Task', None)
+            self.config_description.pop('Exit After Task', None)
+            return
+        super().add_exit_after_config()
+
+    def load_config(self):
+        super().load_config()
+        if (self.is_moonlight() or self._is_moonlight_configured()) and isinstance(self.config, dict):
+            if 'Exit After Task' in self.config:
+                dict.pop(self.config, 'Exit After Task', None)
+
+    def disable(self):
+        if self.is_moonlight() or self._is_moonlight_configured():
+            self._exit_after_task = False
+            if isinstance(self.config, dict) and self.config.get('Exit After Task'):
+                self.config['Exit After Task'] = False
+        return super().disable()
 
     @property
     def logged_in(self):
@@ -356,7 +450,7 @@ class BaseWWTask(BaseTask):
                              threshold=0.8,
                              target_height=720)
 
-    def click(self, x=-1, y=-1, move_back=False, name=None, interval=-1, move=False, down_time=0.01, after_sleep=0,
+    def click(self, x=-1, y=-1, move_back=False, name=None, interval=-1, move=True, down_time=0.01, after_sleep=0,
               key="left"):
         if x == -1 and y == -1:
             x = self.width_of_screen(0.5)
@@ -735,7 +829,8 @@ class BaseWWTask(BaseTask):
             if not self.logged_in:
                 # A nested DailyTask shares the outer scheduled task's executor.
                 active_task = self.executor.current_task
-                if active_task is not None and active_task.exit_after_task:
+                is_moonlight = self.is_moonlight() if hasattr(self, 'is_moonlight') else BaseWWTask.is_moonlight(self)
+                if active_task is not None and active_task.exit_after_task and not is_moonlight:
                     # Let the executor report the failure and save its screenshot first.
                     self.executor.submit(communicate.quit.emit, name='quit after login timeout')
                 if self.login_screen_visible:
@@ -825,8 +920,12 @@ class BaseWWTask(BaseTask):
                 self.sleep(0.2)
                 self.log_info(self.tr('Game update completed; the game will restart'))
                 self.click(self.find_boxes(texts, match=["确认", "確認"]), after_sleep=60)
-                result = self.start_device()
-                self.log_info(self.tr('start_device end {result}').format(result=result))
+                is_moonlight = self.is_moonlight() if hasattr(self, 'is_moonlight') else BaseWWTask.is_moonlight(self)
+                if not is_moonlight:
+                    result = self.start_device()
+                    self.log_info(self.tr('start_device end {result}').format(result=result))
+                else:
+                    self.log_info('Moonlight stream active; skipping host start_device() after game update restart')
                 self.sleep(30)
                 return False
 
@@ -1025,12 +1124,15 @@ class BaseWWTask(BaseTask):
 
     @property
     def game_lang(self):
-        if '鸣潮' in self.hwnd_title or self.is_browser():
+        title = self.hwnd_title or ''
+        if '鸣潮' in title or self.is_browser():
             return 'zh_CN'
-        elif 'Wuthering' in self.hwnd_title:
+        elif 'Wuthering' in title:
             return 'en_US'
-        elif '鳴潮' in self.hwnd_title:
+        elif '鳴潮' in title:
             return 'zh_TW'
+        if self.is_moonlight():
+            return get_moonlight_config(self).get('Game Language', 'zh_CN')
         return 'unknown_lang'
 
     def open_esc_menu(self):
