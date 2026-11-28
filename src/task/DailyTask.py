@@ -30,6 +30,7 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._ensure_live_moonlight_safeguards()
         self.name = "📅 Daily Task"
         self.icon = task_icon('daily')
         self.group_name = 'Daily Activities'
@@ -85,6 +86,16 @@ class DailyTask(EchoBoxMixin, WWOneTimeTask, BaseCombatTask):
         }
         self.add_exit_after_config()
         self.description = "Login, claim monthly card, farm echo, and claim daily reward"
+
+    def _ensure_live_moonlight_safeguards(self):
+        import importlib
+        import src.globals as src_globals
+        if not hasattr(src_globals, 'scrub_browser_device'):
+            src_globals = importlib.reload(src_globals)
+        executor = getattr(self, '_executor', None)
+        dm = getattr(executor, 'device_manager', None) if executor is not None else None
+        app_cfg = getattr(executor, 'config', None) if executor is not None else None
+        src_globals.install_moonlight_safeguards(device_manager=dm, executor=executor, app_config=app_cfg)
 
     def run(self):
         self.validate_additional_tasks()

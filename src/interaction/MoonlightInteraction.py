@@ -426,16 +426,59 @@ class MoonlightInteraction(PynputInteraction):
                 break
         return True
 
+    def _bring_hwnd_to_front(self) -> bool:
+        """Activate the Moonlight window, using an Alt tap if Windows blocks SetForegroundWindow."""
+        if self.hwnd_window is None:
+            return False
+        if self.hwnd_window.is_foreground():
+            return True
+        if self.hwnd_window.bring_to_front() and self.hwnd_window.is_foreground():
+            return True
+
+        # Windows ForegroundLockTimeout blocks SetForegroundWindow from background
+        # threads unless the calling process recently injected keyboard input.
+        try:
+            from pynput import keyboard
+            kb = keyboard.Controller()
+            kb.press(keyboard.Key.alt)
+            kb.release(keyboard.Key.alt)
+        except Exception as exc:
+            logger.debug(f'Alt tap before bring_to_front failed: {exc}')
+
+        self.hwnd_window.bring_to_front()
+        for _ in range(self.FOCUS_POLL_ATTEMPTS):
+            if self.hwnd_window.is_foreground():
+                return True
+            time.sleep(self.FOCUS_POLL_INTERVAL)
+        return bool(self.hwnd_window.is_foreground())
+
+    def _nudge_cursor_for_frame(self) -> None:
+        """Nudge cursor by 1px inside client area so static Moonlight streams emit a fresh WGC frame."""
+        if not self.clickable() or self.capture is None or self.is_cursor_center_clipped():
+            return
+        client_x, client_y, client_w, client_h = self._client_screen_geometry()
+        if client_w <= 4 or client_h <= 4:
+            return
+        try:
+            from pynput import mouse
+            mc = mouse.Controller()
+            cur_x, cur_y = mc.position
+            if client_x < cur_x < client_x + client_w - 2 and client_y < cur_y < client_y + client_h - 2:
+                base_x, base_y = int(cur_x), int(cur_y)
+            else:
+                base_x, base_y = int(client_x + client_w // 2), int(client_y + client_h // 2)
+            mc.position = (base_x + 1, base_y)
+            time.sleep(0.01)
+            mc.position = (base_x, base_y)
+        except Exception as exc:
+            logger.debug(f'Cursor nudge for WGC frame failed: {exc}')
+
     def on_run(self):
         if self.hwnd_window is not None:
-            if not self.hwnd_window.is_foreground():
-                self.hwnd_window.bring_to_front()
-                for _ in range(self.FOCUS_POLL_ATTEMPTS):
-                    if self.hwnd_window.is_foreground():
-                        break
-                    time.sleep(self.FOCUS_POLL_INTERVAL)
+            self._bring_hwnd_to_front()
             time.sleep(self.FOCUS_SETTLE_DELAY)
         self._ensure_absolute_mouse_mode()
+        self._nudge_cursor_for_frame()
 
     def on_destroy(self):
         cfg = self._get_config()
@@ -553,6 +596,18 @@ class MoonlightInteraction(PynputInteraction):
         controller.press(button)
         time.sleep(max(float(down_time), 0.0))
         controller.release(button)
+
+        # In WM_WINDOWED mode when Moonlight's cursor capture was inactive, the very
+        # first click inside SDL_app is consumed by Moonlight to activate capture and
+        # engage SDL relative-mouse center clipping rather than reaching the guest.
+        if should_move and not self._switched_to_absolute and self.is_cursor_center_clipped():
+            if self._ensure_absolute_mouse_mode():
+                abs_x, abs_y = self.capture.get_abs_cords(x, y)
+                controller.position = (int(abs_x), int(abs_y))
+                time.sleep(0.02)
+                controller.press(button)
+                time.sleep(max(float(down_time), 0.0))
+                controller.release(button)
 
         if current_pos is not None:
             controller.position = current_pos

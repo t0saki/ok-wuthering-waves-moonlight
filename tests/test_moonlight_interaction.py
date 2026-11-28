@@ -183,14 +183,19 @@ def test_ensure_absolute_mouse_mode_toggles_only_when_clipped_and_enabled(fake_c
 
 
 def test_on_run_brings_to_front_and_switches_mode_and_on_destroy_restores(fake_controllers):
-    _, kb_ctrl, _ = fake_controllers
+    mouse_ctrl, kb_ctrl, _ = fake_controllers
     interaction, win, _ = _make_interaction(foreground=False)
 
     with (
         patch.object(
             mi_mod,
             'get_clip_cursor_rect',
-            side_effect=[(1279, 719, 1281, 721), (0, 0, 2560, 1440), (0, 0, 2560, 1440)],
+            side_effect=[
+                (1279, 719, 1281, 721),  # _ensure_absolute_mouse_mode initial check
+                (0, 0, 2560, 1440),      # poll after Ctrl+Alt+Shift+M
+                (0, 0, 2560, 1440),      # _nudge_cursor_for_frame check
+                (0, 0, 2560, 1440),      # on_destroy check
+            ],
         ),
         patch.object(
             mi_mod,
@@ -205,11 +210,36 @@ def test_on_run_brings_to_front_and_switches_mode_and_on_destroy_restores(fake_c
         assert win.bring_to_front_calls == 1
         assert interaction._switched_to_absolute is True
         assert call('m') in kb_ctrl.press.call_args_list
+        assert mouse_ctrl.position == (500, 500)
 
         kb_ctrl.reset_mock()
         interaction.on_destroy()
         assert call('m') in kb_ctrl.press.call_args_list
         assert interaction._switched_to_absolute is False
+
+
+def test_bring_hwnd_to_front_uses_alt_fallback_when_initial_set_foreground_blocked(fake_controllers):
+    _, kb_ctrl, _ = fake_controllers
+    interaction, win, _ = _make_interaction(foreground=False)
+
+    attempts = {'count': 0}
+
+    def stubborn_bring_to_front():
+        attempts['count'] += 1
+        if attempts['count'] >= 2:
+            win._foreground = True
+            return True
+        return False
+
+    win.bring_to_front = stubborn_bring_to_front
+
+    with patch.object(mi_mod, 'get_clip_cursor_rect', return_value=(0, 0, 2560, 1440)):
+        interaction.on_run()
+
+    assert attempts['count'] == 2
+    assert win.is_foreground() is True
+    assert call(keyboard.Key.alt) in kb_ctrl.press.call_args_list
+    assert call(keyboard.Key.alt) in kb_ctrl.release.call_args_list
 
 
 def test_click_respects_move_false_vs_move_true_and_all_mouse_buttons(fake_controllers):
@@ -239,6 +269,30 @@ def test_click_respects_move_false_vs_move_true_and_all_mouse_buttons(fake_contr
     assert call(0.02) in sleep_mock.call_args_list
     mouse_ctrl.press.assert_called_once_with(mouse.Button.middle)
     mouse_ctrl.release.assert_called_once_with(mouse.Button.middle)
+
+    # 2b. First click into uncaptured WM_WINDOWED Moonlight engages center clip -> auto-switches & retries click
+    mouse_ctrl.reset_mock()
+    kb_ctrl.reset_mock()
+    interaction._switched_to_absolute = False
+    with (
+        patch.object(
+            mi_mod,
+            'get_clip_cursor_rect',
+            side_effect=[
+                (0, 0, 2560, 1440),        # pre-click: uncaptured
+                (1279, 719, 1281, 721),    # post-first-click: captured in relative mode!
+                (1279, 719, 1281, 721),    # inside _ensure_absolute_mouse_mode
+                (0, 0, 2560, 1440),        # poll after Ctrl+Alt+Shift+M
+            ],
+        ),
+        patch.object(mi_mod, 'get_moonlight_config', return_value={'Auto Switch Absolute Mouse': True}),
+    ):
+        interaction.click(100, 200, move=True, down_time=0.2, key='left')
+
+    assert interaction._switched_to_absolute is True
+    assert call('m') in kb_ctrl.press.call_args_list
+    assert mouse_ctrl.press.call_count == 2
+    assert mouse_ctrl.release.call_count == 2
 
     # 3. Verify all button aliases across get_mouse_button / mouse_down / mouse_up
     expected_buttons = {

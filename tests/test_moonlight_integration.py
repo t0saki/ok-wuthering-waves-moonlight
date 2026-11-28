@@ -118,8 +118,10 @@ class TestMoonlightConfigAndAppWiring(unittest.TestCase):
         self.assertEqual(win['hwnd_class'], 'SDL_app')
         self.assertFalse(win['start_exe'])
         self.assertEqual(win['interaction'], [MoonlightInteraction, 'Pynput'])
-        self.assertEqual(win['capture_method'], ['WGC', 'WGC_HDR', 'BitBlt_RenderFull'])
+        self.assertEqual(win['capture_method'], ['BitBlt_RenderFull', 'WGC'])
+        self.assertNotIn('WGC_HDR', win['capture_method'])
         self.assertTrue(win['check_auto_hdr'])
+        self.assertNotIn('browser', cfg)
         self.assertNotIn('child_session', cfg)
         self.assertNotIn('launch_arguments', win)
         self.assertNotIn('calculate_pc_exe_path', win)
@@ -395,6 +397,78 @@ class TestMoonlightTaskAdaptations(unittest.TestCase):
         bare_task = AutoCombatTask.__new__(AutoCombatTask)
         self.assertEqual(bare_task.tr('Abyss start prompt disappeared, force enter combat'),
                          'Abyss start prompt disappeared, force enter combat')
+
+    def test_base_ww_task_init_scrubs_browser_hijack_state(self):
+        executor = _make_moonlight_executor()
+        executor.device_manager.browser_config = {'url': 'https://mc.kurogames.com/cloud/#/'}
+        executor.device_manager.device_dict = {
+            'browser': {'imei': 'browser', 'device': 'browser'},
+            'pc': {'imei': 'pc', 'device': 'windows'},
+        }
+        executor.device_manager.config = {'preferred': 'browser', 'capture': 'browser'}
+        executor.device_manager.do_refresh = Mock()
+        executor.device_manager.do_start = Mock()
+
+        DailyTask(executor, None)
+
+        self.assertIsNone(executor.device_manager.browser_config)
+        self.assertNotIn('browser', executor.device_manager.device_dict)
+        self.assertEqual(executor.device_manager.config['preferred'], 'pc')
+        self.assertEqual(executor.device_manager.config['capture'], 'windows')
+        executor.device_manager.do_refresh.assert_called_once_with(True)
+        executor.device_manager.do_start.assert_called_once_with(notify=False)
+
+    def test_moonlight_auto_reconnect_spawns_stream_and_wraps_check_device_error(self):
+        from src import moonlight_reconnect
+
+        hwnd_window = SimpleNamespace(
+            hwnd_class='SDL_app',
+            exe_full_path=r'C:\Program Files\Moonlight Game Streaming\Moonlight.exe',
+            exists=False,
+            do_update_window_size=Mock(),
+        )
+        open_states = iter([False, False, True])
+
+        with patch.object(moonlight_reconnect, 'is_sdl_stream_open', side_effect=lambda *_: next(open_states)), \
+                patch.object(moonlight_reconnect, 'find_moonlight_exe', return_value=r'C:\Moonlight\Moonlight.exe'), \
+                patch.object(moonlight_reconnect, 'dismiss_moonlight_disconnect_dialog', return_value=True) as dismiss_mock, \
+                patch.object(moonlight_reconnect, 'resolve_moonlight_host_and_app', return_value=('GPUPVTiny11', 'Desktop')), \
+                patch.object(moonlight_reconnect.subprocess, 'Popen') as popen_mock, \
+                patch.object(moonlight_reconnect.time, 'sleep'):
+            ok = moonlight_reconnect.ensure_moonlight_stream_connected(hwnd_window=hwnd_window, timeout=5.0)
+
+        self.assertTrue(ok)
+        dismiss_mock.assert_called_once()
+        popen_mock.assert_called_once()
+        self.assertEqual(popen_mock.call_args.args[0], [r'C:\Moonlight\Moonlight.exe', 'stream', 'GPUPVTiny11', 'Desktop'])
+        hwnd_window.do_update_window_size.assert_called_once()
+
+        # Verify StartController.check_device_error wrapper triggers auto-reconnect when SDL_app is missing
+        executor = _make_moonlight_executor()
+        executor.device_manager.do_refresh = Mock()
+        executor.device_manager.do_start = Mock()
+        controller = SimpleNamespace(
+            config=app_config_module.config,
+            check_device_error=Mock(return_value=None),
+        )
+        with patch('src.globals.og', SimpleNamespace(
+            device_manager=executor.device_manager,
+            executor=executor,
+            config=app_config_module.config,
+        )), \
+                patch('src.globals.is_sdl_stream_open', return_value=False), \
+                patch('src.globals.ensure_moonlight_stream_connected', return_value=True) as reconnect_mock:
+            install_moonlight_safeguards(
+                device_manager=executor.device_manager,
+                executor=executor,
+                app_config=app_config_module.config,
+                start_controller=controller,
+            )
+            self.assertIsNone(controller.check_device_error())
+
+        reconnect_mock.assert_called_once_with(hwnd_window=executor.device_manager.hwnd_window, timeout=18.0)
+        executor.device_manager.do_refresh.assert_called_once_with(True)
+        executor.device_manager.do_start.assert_called_once_with(False)
 
 
 if __name__ == '__main__':

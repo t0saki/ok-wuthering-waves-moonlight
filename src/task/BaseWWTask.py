@@ -49,6 +49,7 @@ class BaseWWTask(BaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._scrub_moonlight_device_state()
         self.moonlight_config = self._load_moonlight_global_config()
         self.monthly_card_config = self.get_global_config('Monthly Card Config')
         self.char_config = self.get_global_config('Character Config')
@@ -56,6 +57,14 @@ class BaseWWTask(BaseTask):
         self.next_monthly_card_start = 0
         self.login_screen_visible = False
         self.scene: WWScene | None = None
+
+    def _scrub_moonlight_device_state(self):
+        executor = BaseWWTask._executor_or_none(self)
+        dm = getattr(executor, 'device_manager', None) if executor is not None else getattr(og, 'device_manager', None)
+        app_cfg = getattr(executor, 'config', None) if executor is not None else getattr(og, 'config', None)
+        if is_moonlight_windows_config(app_cfg):
+            from src.globals import install_moonlight_safeguards
+            install_moonlight_safeguards(device_manager=dm, executor=executor, app_config=app_cfg)
 
     def _load_moonlight_global_config(self):
         try:

@@ -264,18 +264,8 @@ config = {
         'hwnd_class': 'SDL_app',
         'start_exe': False,
         'interaction': [MoonlightInteraction, 'Pynput'],
-        'capture_method': ['WGC', 'WGC_HDR', 'BitBlt_RenderFull'],
+        'capture_method': ['BitBlt_RenderFull', 'WGC'],
         'check_auto_hdr': True,
-    },
-    'browser': {
-        'url': 'https://mc.kurogames.com/cloud/#/',
-        'resolution': (1920, 1080),
-        'channels': ['msedge', 'chrome', 'chromium'],
-        'capture': 'webrtc',
-        # Keep SDR video in the compositor; direct video overlays clip WGC colors on HDR displays.
-        'args': ['--webrtc-ip-handling-policy=default', '--force-color-profile=srgb',
-                 '--disable-direct-composition'],
-        'nick': '云游戏(需要Win11并安装Chrome或Edge)',
     },
     'window_size': {
         'width': 1200,
