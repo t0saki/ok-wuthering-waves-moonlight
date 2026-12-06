@@ -58,6 +58,9 @@ from src.char.Youhu import Youhu
 from src.char.Yuanwu import Yuanwu
 from src.char.Zani import Zani
 from src.char.Zhezhi import Zhezhi
+from src.char.CustomCharLoader import (
+    build_team_char, is_guarded_team_char, log_team_code, normalize_team, resolve_team_char_class,
+)
 
 _char_dict_raw = {
     Labels.char_aalto: {'cls': Aalto, 'char_type': CharType.SUB_DPS,
@@ -226,6 +229,26 @@ def get_char_by_pos(task, box, index, old_char):
     if task.debug:
         task.screenshot(f'could not find char {index}')
     return BaseChar(task, index, char_name=name)
+
+
+def apply_team_char_classes(task, chars):
+    """Run custom code only for a complete, known three-character team; every other party runs builtin code."""
+    infos = [char_dict.get(char.char_name) if char is not None else None for char in chars]
+    team = None
+    if len(chars) == 3 and all(infos):
+        try:
+            team = normalize_team(info['cls'] for info in infos)
+        except ValueError:
+            team = None
+    for index, (char, info) in enumerate(zip(chars, infos)):
+        if info is None:
+            continue
+        desired_cls = resolve_team_char_class(info['cls'], team) if team else info['cls']
+        # Only swap when custom team code is involved, so every other party keeps its instances untouched.
+        if type(char) is not desired_cls and (is_guarded_team_char(desired_cls) or is_guarded_team_char(char)):
+            chars[index] = build_team_char(task, char, desired_cls)
+    log_team_code(task, chars, [info['cls'].__name__ if info else None for info in infos], team)
+    return chars
 
 
 def is_float(s):

@@ -10,7 +10,7 @@ from ok import safe_get
 from src import text_white_color
 from src.char import BaseChar
 from src.char.BaseChar import SwitchPriority, dot_color  # noqa
-from src.char.CharFactory import get_char_by_pos
+from src.char.CharFactory import apply_team_char_classes, get_char_by_pos
 from src.combat.CombatCheck import CombatCheck
 from src.task.BaseWWTask import isolate_white_text_to_black, binarize_for_matching
 
@@ -159,6 +159,11 @@ class BaseCombatTask(CombatCheck):
         if cds is None:
             cds = {}
             self.cds[index] = cds
+        browser = self.is_browser()
+        lib_left = 0
+        if browser and 'time' in cds and not cds.pop('lib_held', False):
+            # cloud: liberation cd left according to the previous read; a value that was held is not held again
+            lib_left = cds['liberation'] - self.time_elapsed_accounting_for_freeze(cds['time'])
         cds['time'] = time.time()
         cds['resonance'] = 0
         cds['liberation'] = 0
@@ -166,6 +171,17 @@ class BaseCombatTask(CombatCheck):
         cd_x = self._cd_ocr_relative_x
         texts = self.ocr(cd_x(0.82), 0.86, cd_x(0.97), 0.93,
                          frame_processor=isolate_white_text_to_black, match=cd_regex)
+        if browser and texts:
+            # cloud: OCR merges neighbouring numbers ('24.9 25.0') or takes a bright skill icon into the text box,
+            # so text.x no longer tells the slot -> read each of the three slots on its own
+            slots = [(text.x >= self.width_of_screen(cd_x(0.86))) + (text.x > self.width_of_screen(cd_x(0.91)))
+                     for text in texts]
+            if len(set(slots)) < len(slots) or any(
+                    len(cd_regex.findall(text.name)) > 1
+                    or text.width > self.width_of_screen(cd_x(0.87) - cd_x(0.82)) for text in texts):
+                texts = [text for left in (0.82, 0.87, 0.92)
+                         for text in self.ocr(cd_x(left), 0.86, cd_x(left + 0.05), 0.93,
+                                              frame_processor=isolate_white_text_to_black, match=cd_regex)]
         for text in texts:
             cd = convert_cd(text)
             if text.x < self.width_of_screen(cd_x(0.86)):
@@ -174,8 +190,15 @@ class BaseCombatTask(CombatCheck):
                 cds['liberation'] = cd
             else:
                 cds['echo'] = cd
+        held = lib_left > 1 and cds['liberation'] == 0
+        if held:
+            # cloud: one missed read must not make a liberation with more than 1s of cd left look ready.
+            # resonance and echo are not held: their cd can end early (the skill changes) and must read 0 at once
+            cds['liberation'] = lib_left
         self.scene.cd_refreshed = True
-        self.log_debug(f'cd refreshed: {cds} {time.time() - cds["time"]}')
+        self.log_debug(f'cd refreshed: {cds} {time.time() - cds["time"]}{" held liberation" if held else ""}')
+        if held:
+            cds['lib_held'] = True  # set after the log line, so the logged dict keeps the PC format
 
     def _cd_ocr_relative_x(self, x):
         """Translate a 16:9 HUD x-coordinate to the current screen width.
@@ -323,7 +346,10 @@ class BaseCombatTask(CombatCheck):
         """
         exception_type = None
         logger.error(message)
-        if self.wait_feature('revive_confirm_hcenter_vcenter', threshold=0.8, time_out=2):
+        if self.wait_feature('revive_confirm_hcenter_vcenter', threshold=0.8, time_out=2) and not (
+                # cloud: the tower "overwrite record?" dialog after a win has the same confirm button
+                self.is_browser() and self.wait_ocr(box=self.box_of_screen(0.2, 0.2, 0.8, 0.6), time_out=1,
+                                                    match=re.compile(r'是否覆盖|是否覆蓋|overwrite', re.I))):
             self.log_info(self.tr('raise_not_in_combat char dead'))
             if self.reset_to_false(reason=message):
                 logger.error(f'reset to false failed: {message}')
@@ -911,7 +937,8 @@ class BaseCombatTask(CombatCheck):
         logger.info(f'switch_next_char end {(current_char.last_switch_time - start):.3f}s')
 
     def find_mouse_forte(self):
-        return self.find_one('mouse_forte', horizontal_variance=0.025, vertical_variance=0.015, threshold=0.6,
+        return self.find_one('mouse_forte', horizontal_variance=0.025, vertical_variance=0.015,
+                             threshold=0.5 if self.is_browser() else 0.6,  # cloud: true prompts score 0.54-0.59
                              frame_processor=binarize_for_matching)
 
     def find_e_forte(self):
@@ -1093,6 +1120,8 @@ class BaseCombatTask(CombatCheck):
                 self.chars = self.chars[:2]
                 logger.info(f'team size changed to 2')
 
+        apply_team_char_classes(self, self.chars)
+
         for char in self.chars:
             if char is not None:
                 char.reset_state()
@@ -1213,17 +1242,22 @@ class BaseCombatTask(CombatCheck):
         """
         box = self.get_con_box()
         target_index = self._ensure_ring_index()
-        percent = self.measure_con_arc(box.crop_frame(self.frame), target_index)
+        image = box.crop_frame(self.frame)
+        params = CON_BROWSER_PARAMS.get(target_index) if self.is_browser() else None
+        percent = self.measure_con_arc(image, target_index, params)
+        if params and percent == 1 and (default := self.measure_con_arc(image, target_index)) != 1:
+            self.log_debug(f'con browser reading {percent} default {default:.2f} ring {target_index}')
         box.confidence = percent
         self.draw_boxes(f'is_con_full_{self}', box)
         return percent
 
-    def measure_con_arc(self, image, ring_index):
+    def measure_con_arc(self, image, ring_index, params=None):
         """Return the fraction (0..1) of the concerto ring covered by its element colour.
 
         Args:
             image (numpy.ndarray): BGR crop of the con box (``get_con_box``).
             ring_index (int): Index into ``con_colors`` / ``Elements``.
+            params (tuple): Optional (hue_tol, min_s, min_v, min_px), see ``CON_BROWSER_PARAMS``.
         """
         if image is None or image.size == 0 or ring_index < 0:
             return 0
@@ -1235,13 +1269,15 @@ class BaseCombatTask(CombatCheck):
         band = (distance >= h * CON_RING_INNER_RATIO) & (distance <= h * CON_RING_OUTER_RATIO + 1)
         hue_diff = np.abs(hsv[..., 0].astype(np.int16) - con_hues[ring_index])
         hue_diff = np.minimum(hue_diff, 180 - hue_diff)
-        mask = (band & (hue_diff <= CON_HUE_TOLERANCE) & (hsv[..., 1] >= CON_MIN_SATURATION)
-                & (hsv[..., 2] >= CON_MIN_VALUE))
+        hue_tol, min_s, min_v, min_px = params or (CON_HUE_TOLERANCE, CON_MIN_SATURATION, CON_MIN_VALUE,
+                                                   CON_MIN_PIXELS_PER_BIN)
+        mask = (band & (hue_diff <= hue_tol) & (hsv[..., 1] >= min_s)
+                & (hsv[..., 2] >= min_v))
         angles = (np.degrees(np.arctan2(xx - center_x, center_y - yy)) + 360) % 360
         bin_size = 360 / CON_ANGLE_BINS
         counts = np.bincount((angles[mask] / bin_size).astype(int) % CON_ANGLE_BINS,
                              minlength=CON_ANGLE_BINS)
-        covered = counts >= CON_MIN_PIXELS_PER_BIN
+        covered = counts >= min_px
         if covered.all():
             return 1
         if not covered.any():
@@ -1322,6 +1358,12 @@ CON_HUE_TOLERANCE = 8
 CON_MIN_SATURATION = 100  # filled arc ~130-160; the empty grey track is ~40-65
 CON_MIN_VALUE = 170  # filled arc ~215-235; the empty track is ~120-170
 CON_MIN_PIXELS_PER_BIN = 3
+# (hue_tol, min_s, min_v, min_px) per element index for the cloud (WebRTC) stream, where the ring is less saturated.
+# Calibrated on 471 labelled rings (working/run3/shared); fire and wind are not listed and keep the constants above.
+CON_BROWSER_PARAMS = {0: (12, 60, 170, 3),  # spectro
+                      1: (8, 100, 170, 2),  # electric
+                      3: (8, 80, 170, 2),  # ice
+                      5: (8, 90, 120, 3)}  # havoc
 
 con_templates = [  # 协奏值能量环的模板名称列表 (对应 `con_colors`)。
     'con_spectro',

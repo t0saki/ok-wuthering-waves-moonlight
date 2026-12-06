@@ -639,8 +639,16 @@ class BaseChar:
                     self.task.raise_not_in_combat('too long clicking a liberation')
                 self.task.next_frame()
             if clicked:
-                if self.task.wait_until(lambda: not self.task.in_team()[0], time_out=0.4,
-                                        post_action=self.click_with_interval if send_click else None):
+                cast = self.task.wait_until(lambda: not self.task.in_team()[0], time_out=0.4,
+                                            post_action=self.click_with_interval if send_click else None)
+                if not cast and hasattr(self.task, 'is_browser') and self.task.is_browser():
+                    # cloud: the game can freeze first and start the cut-scene up to ~1.1s after the key. Wait up to
+                    # 0.9s more, but only while the liberation stays unavailable: available again means the key
+                    # was not taken, so report the miss at once and let the caller press again
+                    cast = self.task.wait_until(
+                        lambda: not self.task.in_team()[0] or self.liberation_available(), time_out=0.9,
+                        post_action=self.click_with_interval if send_click else None) and not self.task.in_team()[0]
+                if cast:
                     self.task.in_liberation = True
                     self.logger.debug(f'not in_team successfully casted liberation')
                 else:
