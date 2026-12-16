@@ -228,6 +228,20 @@ jobs:
           RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
         run: python -m ok.update.inline_ok_requirements --tag "$env:RELEASE_TAG"
 
+      - name: Pre-download release wheels from PyPI
+        shell: pwsh
+        run: |
+          $wheelhouse = Join-Path $env:RUNNER_TEMP 'wheelhouse'
+          New-Item -ItemType Directory -Path $wheelhouse -Force | Out-Null
+          python -m pip download --no-deps -r requirements.txt -d $wheelhouse
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Wheelhouse pre-download exited with $LASTEXITCODE; falling back to profile mirror downloads."
+          } else {
+            $count = @(Get-ChildItem -Path $wheelhouse -Filter '*.whl' -File).Count
+            Write-Host "Pre-downloaded $count release wheels into $wheelhouse"
+            "PIP_FIND_LINKS=$wheelhouse" >> $env:GITHUB_ENV
+          }
+
       - name: Scrub inlined ok runtime identifiers
         shell: pwsh
         run: |
@@ -263,28 +277,11 @@ jobs:
       - name: Prepare local source tree for packaging
         shell: pwsh
         run: |
-          # Un-ignore inlined ./ok and ./pyappify so pyappify-action's local-source snapshot
-          # (git ls-files --cached --others --exclude-standard) includes the scrubbed runtime trees.
-          if (Test-Path -LiteralPath '.gitignore') {
-            $filtered = Get-Content -LiteralPath '.gitignore' | Where-Object {
-              $_.Trim() -notin @('ok', 'ok/', 'pyappify', 'pyappify/')
-            }
-            Set-Content -LiteralPath '.gitignore' -Value $filtered -Encoding UTF8
-          }
-
-          # Prune test screenshots (141 MB) and dev/CI folders before local-source snapshotting.
-          @('tests', 'docs', 'fork', '.github', '.agents', '.codex', 'src-win-launcher') | ForEach-Object {
-            if (Test-Path -LiteralPath $_) {
-              Remove-Item -LiteralPath $_ -Recurse -Force
-              Write-Host "Pruned $_ from packaging workspace"
-            }
-          }
-
-          $okFiles = @(git ls-files --cached --others --exclude-standard ok)
-          $pyappifyFiles = @(git ls-files --cached --others --exclude-standard pyappify)
-          Write-Host "Packaged inlined files: ok=$($okFiles.Count), pyappify=$($pyappifyFiles.Count)"
-          if ($okFiles.Count -eq 0 -or $pyappifyFiles.Count -eq 0) {
-            throw "Inlined ok/ or pyappify/ directories are not visible to git ls-files for local-source packaging!"
+          $prepScript = Join-Path $env:RUNNER_TEMP 'prepare_packaging_tree.py'
+          Copy-Item -LiteralPath '.github\scripts\prepare_packaging_tree.py' -Destination $prepScript -Force
+          python $prepScript --repo-dir .
+          if ($LASTEXITCODE -ne 0) {
+            throw "prepare_packaging_tree.py failed with exit code $LASTEXITCODE"
           }
 
       - name: Build setups and update packages

@@ -58,6 +58,7 @@ FORK_OWNED_FILES: tuple[str, ...] = (
     ".github/workflows/issue-triage.md",
     ".github/scripts/generate_release_notes.py",
     ".github/scripts/apply_build_disguise.py",
+    ".github/scripts/prepare_packaging_tree.py",
     ".github/scripts/sync_upstream_ci.py",
     ".github/scripts/verify_fork_invariants.py",
     "tests/test_generate_release_notes.py",

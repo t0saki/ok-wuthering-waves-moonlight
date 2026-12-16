@@ -24,6 +24,7 @@ def _load_script_module(name: str, rel_path: str):
 sync_ci = _load_script_module("sync_upstream_ci", ".github/scripts/sync_upstream_ci.py")
 invariants_mod = _load_script_module("verify_fork_invariants", ".github/scripts/verify_fork_invariants.py")
 release_notes_mod = _load_script_module("generate_release_notes", ".github/scripts/generate_release_notes.py")
+prep_pkg_mod = _load_script_module("prepare_packaging_tree", ".github/scripts/prepare_packaging_tree.py")
 safe_runner_mod = _load_script_module("run_tests_safe", "fork/run_tests_safe.py")
 
 
@@ -545,6 +546,7 @@ class TestUpstreamSync(unittest.TestCase):
         build_wf = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
         self.assertIn("package_zip: false", build_wf)
         self.assertIn("*-http-update.exe", build_wf)
+        self.assertIn("prepare_packaging_tree.py", build_wf)
 
         sync_wf = (ROOT / ".github/workflows/sync-upstream.yml").read_text(encoding="utf-8")
         self.assertIn("$PSNativeCommandUseErrorActionPreference = $false", sync_wf)
@@ -562,6 +564,84 @@ class TestUpstreamSync(unittest.TestCase):
             content = (ROOT / disabled_rel).read_text(encoding="utf-8")
             self.assertNotIn("schedule:", content, f"{disabled_rel} still has a schedule trigger")
             self.assertIn("if: ${{ false }}", content, f"{disabled_rel} must guard jobs with if: ${{{{ false }}}}")
+
+    def test_prepare_packaging_tree_prunes_ok_templates_and_keeps_only_deploy_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "pkg_repo"
+            _init_git_repo(repo)
+
+            # Populate deploy.txt, .gitignore, .update_repo_gitignore
+            (repo / "deploy.txt").write_text(
+                (ROOT / "deploy.txt").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (repo / ".gitignore").write_text("configs/\nok/\npyappify\n", encoding="utf-8")
+            (repo / ".update_repo_gitignore").write_text(
+                (ROOT / ".update_repo_gitignore").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+
+            # Tracked runtime files
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("APP = True\n", encoding="utf-8")
+            (repo / "src" / "__pycache__").mkdir()
+            (repo / "src" / "__pycache__" / "app.cpython-312.pyc").write_bytes(b"pyc")
+            (repo / "assets").mkdir()
+            (repo / "assets" / "model.onnx").write_bytes(b"onnx")
+            (repo / "icons").mkdir()
+            (repo / "icons" / "icon.png").write_bytes(b"png")
+            (repo / "i18n").mkdir()
+            (repo / "i18n" / "ok.mo").write_bytes(b"mo")
+            (repo / "readme").mkdir()
+            (repo / "readme" / "guide.md").write_text("guide\n", encoding="utf-8")
+            (repo / "configs" / "custom_teams" / "TeamA").mkdir(parents=True)
+            (repo / "configs" / "custom_teams" / "TeamA" / "team.json").write_text("{}", encoding="utf-8")
+            (repo / "config.py").write_text('version = "v3.8.31.1"\n', encoding="utf-8")
+            (repo / "main.py").write_text("pass\n", encoding="utf-8")
+            (repo / "main_debug.py").write_text("pass\n", encoding="utf-8")
+            (repo / "pyappify.yml").write_text('name: "lunar-helper"\n', encoding="utf-8")
+            (repo / "requirements.txt").write_text("requests==2.32.0\n", encoding="utf-8")
+            (repo / "README.md").write_text("# Lunar Helper\n", encoding="utf-8")
+            (repo / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
+            (repo / "CHANGELOG.zh-CN.md").write_text("# Changelog\n", encoding="utf-8")
+
+            # Tracked non-runtime bloat (ok_templates, tests, .github, setup.py, etc.)
+            (repo / "ok_templates").mkdir()
+            (repo / "ok_templates" / "giant_template.png").write_bytes(b"x" * 4096)
+            (repo / "tests").mkdir()
+            (repo / "tests" / "TestFoo.py").write_text("pass\n", encoding="utf-8")
+            (repo / ".github" / "workflows").mkdir(parents=True)
+            (repo / ".github" / "workflows" / "build.yml").write_text("name: CI\n", encoding="utf-8")
+            (repo / "setup.py").write_text("pass\n", encoding="utf-8")
+            (repo / "run_test.py").write_text("pass\n", encoding="utf-8")
+
+            _git(repo, "add", "-f", "-A")
+            _git(repo, "commit", "-m", "Release v3.8.31.1")
+            _git(repo, "tag", "v3.8.31.1")
+
+            # Untracked local user config + inlined ok/ and pyappify/ created during build
+            (repo / "configs" / "Basic Options.json").write_text("{}", encoding="utf-8")
+            (repo / "ok").mkdir()
+            (repo / "ok" / "__init__.py").write_text("OK = 1\n", encoding="utf-8")
+            (repo / "pyappify").mkdir()
+            (repo / "pyappify" / "__init__.py").write_text("PYA = 1\n", encoding="utf-8")
+
+            summary = prep_pkg_mod.prepare_packaging_tree(repo)
+            files = set(summary["files"])
+
+            self.assertIn("ok/__init__.py", files)
+            self.assertIn("pyappify/__init__.py", files)
+            self.assertIn("src/app.py", files)
+            self.assertIn("configs/custom_teams/TeamA/team.json", files)
+            self.assertIn("assets/model.onnx", files)
+            self.assertNotIn("ok_templates/giant_template.png", files)
+            self.assertNotIn("configs/Basic Options.json", files)
+            self.assertNotIn("tests/TestFoo.py", files)
+            self.assertNotIn(".github/workflows/build.yml", files)
+            self.assertNotIn("setup.py", files)
+            self.assertNotIn("deploy.txt", files)
+            self.assertFalse((repo / "ok_templates").exists())
+            self.assertFalse((repo / "src" / "__pycache__").exists())
 
 
 if __name__ == "__main__":
