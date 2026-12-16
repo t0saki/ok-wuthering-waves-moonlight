@@ -201,9 +201,11 @@ class TestDisguise(unittest.TestCase):
                 cwd=REPO_ROOT,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
             )
-            if git_head_cfg.returncode == 0:
+            if git_head_cfg.returncode == 0 and git_head_cfg.stdout:
                 head_lines = git_head_cfg.stdout.splitlines()
                 if len(head_lines) > 10:
                     self.assertEqual(head_lines[10].strip(), 'version = "dev"')

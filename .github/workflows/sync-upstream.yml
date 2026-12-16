@@ -316,12 +316,19 @@ jobs:
           }
 
           $diagBranch = $env:DIAGNOSTIC_BRANCH
-          Write-Host "Pushing diagnostic branch $diagBranch to origin (default branch untouched)..."
           $ErrorActionPreference = 'Continue'
-          & git push --force origin "HEAD:refs/heads/$diagBranch" 2>&1 | ForEach-Object { "$_" }
-          $pushExit = $LASTEXITCODE
-          if ($pushExit -ne 0) {
-            Write-Warning "Could not push diagnostic branch $diagBranch (exit $pushExit)."
+          $aheadRaw = (& git rev-list --count "origin/$($env:TARGET_BRANCH)..HEAD" 2>$null)
+          $hasAheadCommits = ($LASTEXITCODE -eq 0 -and ($aheadRaw -as [int]) -gt 0)
+          $pushExit = -1
+          if ($hasAheadCommits) {
+            Write-Host "Pushing diagnostic branch $diagBranch to origin (default branch untouched)..."
+            & git push --force origin "HEAD:refs/heads/$diagBranch" 2>&1 | ForEach-Object { "$_" }
+            $pushExit = $LASTEXITCODE
+            if ($pushExit -ne 0) {
+              Write-Warning "Could not push diagnostic branch $diagBranch (exit $pushExit)."
+            }
+          } else {
+            Write-Host "HEAD has no unmerged commits ahead of origin/$($env:TARGET_BRANCH); reporting via tracking Issue only."
           }
 
           $reasonLabel = switch ($env:SYNC_FAILURE_KIND) {
