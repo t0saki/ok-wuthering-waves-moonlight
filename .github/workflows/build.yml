@@ -1,13 +1,25 @@
 name: Windows Release
-run-name: Windows release · ${{ github.ref_name }}
+run-name: Windows release · ${{ inputs.release_tag || github.event.inputs.release_tag || github.ref_name }}
 
 on:
   push:
     tags:
       - 'v*'
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'Release tag to build and publish (e.g. v3.8.31.1)'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to build and publish (e.g. v3.8.31.1)'
+        required: true
+        type: string
 
 concurrency:
-  group: windows-release-${{ github.ref }}
+  group: windows-release-${{ inputs.release_tag || github.event.inputs.release_tag || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -24,23 +36,80 @@ jobs:
   validate:
     name: 1 · Validate
     runs-on: windows-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_release: ${{ steps.meta.outputs.is_release }}
+      start_tag: ${{ steps.tag_range.outputs.start_tag }}
+      end_tag: ${{ steps.tag_range.outputs.end_tag }}
+      changes: ${{ steps.tag_range.outputs.changes }}
 
     steps:
       - name: Configure runner
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          git config --global core.longpaths true
           git config --global core.autocrlf false
           git config --global core.eol lf
-          git config --global user.email "ok-oldking@users.noreply.github.com"
-          git config --global user.name "ok-oldking"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag || github.event.inputs.release_tag || '' }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = if ($env:INPUT_RELEASE_TAG -and $env:INPUT_RELEASE_TAG.Trim()) {
+            $env:INPUT_RELEASE_TAG.Trim()
+          } else {
+            $env:REF_NAME.Trim()
+          }
+          if (-not $tag -or $tag -notmatch '^v\d+\.\d+\.\d+') {
+            throw "Invalid or missing release tag '$tag' (expected vX.Y.Z or vX.Y.Z.N)."
+          }
+          $isRelease = $tag -match '^v?\d+\.\d+\.\d+(\.\d+)?$'
+          "release_tag=$tag" >> $env:GITHUB_OUTPUT
+          "is_release=$($isRelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved RELEASE_TAG=$tag (is_release=$isRelease)"
 
       - name: Check out source
         uses: actions/checkout@v4
         with:
+          ref: ${{ steps.meta.outputs.release_tag }}
           lfs: true
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Compute tag range and fallback changes
+        id: tag_range
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = 'Continue'
+          $endTag = $env:RELEASE_TAG
+          $prevTags = @(& git tag -l 'v*' --merged "$endTag^" --sort=-v:refname 2>$null | Where-Object { $_ -and $_ -ne $endTag })
+          if ($LASTEXITCODE -ne 0) { $prevTags = @() }
+          $startTag = if ($prevTags.Count -gt 0) { $prevTags[0].Trim() } else { '' }
+          $changes = ''
+          if ($startTag) {
+            $logLines = @(& git log "$startTag..$endTag" --no-merges --pretty=format:"* %s" 2>$null)
+            if ($LASTEXITCODE -eq 0) {
+              $changes = ($logLines -join "`n").Trim()
+            }
+          }
+          $ErrorActionPreference = 'Stop'
+          "start_tag=$startTag" >> $env:GITHUB_OUTPUT
+          "end_tag=$endTag" >> $env:GITHUB_OUTPUT
+          $delimiter = "EOF_$([Guid]::NewGuid().ToString('N'))"
+          "changes<<$delimiter" >> $env:GITHUB_OUTPUT
+          if ($changes) {
+            $changes >> $env:GITHUB_OUTPUT
+          }
+          $delimiter >> $env:GITHUB_OUTPUT
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
         uses: actions/setup-python@v5
@@ -54,14 +123,33 @@ jobs:
       - name: Install dependencies
         run: python .github/scripts/install_dependencies.py
 
+      - name: Verify fork invariants
+        run: python .github/scripts/verify_fork_invariants.py
+
       - name: Prepare release requirements
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
         run: python -m ok.update.inline_ok_requirements --tag "$env:RELEASE_TAG"
+
+      - name: Scrub inlined ok runtime identifiers
+        shell: pwsh
+        run: |
+          python .github/scripts/apply_build_disguise.py --ok-dir ./ok --slug lunar-helper --brand "Lunar Helper"
+          if ($LASTEXITCODE -ne 0) {
+            throw "apply_build_disguise.py failed with exit code $LASTEXITCODE"
+          }
+          python .github/scripts/apply_build_disguise.py --ok-dir ./ok --slug lunar-helper --brand "Lunar Helper" --verify
+          if ($LASTEXITCODE -ne 0) {
+            throw "apply_build_disguise.py --verify failed with exit code $LASTEXITCODE"
+          }
 
       - name: Run tests
         timeout-minutes: 20
+        shell: pwsh
         env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          QT_QPA_PLATFORM: 'offscreen'
+          OK_DISABLE_FILE_LOG: '1'
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
           CNB_TOKEN: ''
@@ -88,7 +176,7 @@ jobs:
             Remove-Item "Env:\$_" -ErrorAction SilentlyContinue
           }
 
-          Get-ChildItem -Path ".\tests\*.py" | ForEach-Object {
+          Get-ChildItem -Path ".\tests\*.py" | Where-Object { $_.Name -cmatch '^(Test|test_).*\.py$' } | ForEach-Object {
             Write-Host "Running tests in $($_.FullName)"
             python -u run_test.py $_.FullName
 
@@ -97,29 +185,28 @@ jobs:
             }
           }
 
-  synchronize:
-    name: 2 · Synchronize repositories
+  package:
+    name: 2 · Build and package
     needs: validate
     runs-on: windows-latest
     outputs:
-      is_release: ${{ steps.release_version.outputs.is_release }}
-      start_tag: ${{ steps.sync.outputs.start_tag }}
-      end_tag: ${{ steps.sync.outputs.end_tag }}
-      changes: ${{ steps.sync.outputs.changes_with_asterisk }}
+      asset_hashes: ${{ steps.asset_hashes.outputs.hashes }}
 
     steps:
       - name: Configure runner
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          git config --global core.longpaths true
           git config --global core.autocrlf false
           git config --global core.eol lf
-          git config --global user.email "ok-oldking@users.noreply.github.com"
-          git config --global user.name "ok-oldking"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
 
       - name: Check out source
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.validate.outputs.release_tag }}
           lfs: true
           fetch-depth: 0
           persist-credentials: false
@@ -138,262 +225,146 @@ jobs:
 
       - name: Prepare release requirements
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
         run: python -m ok.update.inline_ok_requirements --tag "$env:RELEASE_TAG"
 
-      - name: Check release version
-        id: release_version
-        if: env.BUILD_EXE == 'true'
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          $isRelease = $env:RELEASE_TAG -match '^v?\d+\.\d+\.\d+$'
-          "is_release=$($isRelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          Write-Host "Release version: $isRelease"
-
-      - name: Synchronize update repositories
-        id: sync
-        uses: ok-oldking/partial-sync-repo@master
-        with:
-          repos: |
-            https://cnb:${{ secrets.CNB_TOKEN }}@cnb.cool/ok-oldking/ok-wuthering-waves.git
-            https://cnb:${{ secrets.CNB_TOKEN }}@cnb.cool/ok-oldking/ok-ww-update2.git
-            https://ok-oldking:${{ secrets.OK_GH }}@github.com/ok-oldking/ok-ww-update
-          sync_list: 'deploy.txt'
-          tag: ${{ github.ref_name }}
-          gitignore_file: '.update_repo_gitignore'
-          show_author: true
-
-  package:
-    name: 3 · Build, sign and package
-    needs: synchronize
-    runs-on: windows-latest
-    env:
-      # Stable releases sign the launcher exe and the China setup; prereleases skip signing.
-      SIGN_BUILD: ${{ needs.synchronize.outputs.is_release }}
-
-    steps:
-      - name: Configure runner
+      - name: Scrub inlined ok runtime identifiers
         shell: pwsh
         run: |
-          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-          git config --global user.email "ok-oldking@users.noreply.github.com"
-          git config --global user.name "ok-oldking"
+          python .github/scripts/apply_build_disguise.py --ok-dir ./ok --slug lunar-helper --brand "Lunar Helper"
+          if ($LASTEXITCODE -ne 0) {
+            throw "apply_build_disguise.py failed with exit code $LASTEXITCODE"
+          }
+          python .github/scripts/apply_build_disguise.py --ok-dir ./ok --slug lunar-helper --brand "Lunar Helper" --verify
+          if ($LASTEXITCODE -ne 0) {
+            throw "apply_build_disguise.py --verify failed with exit code $LASTEXITCODE"
+          }
 
-      - name: Check out source
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-          fetch-depth: 0
-          persist-credentials: false
+      - name: Detect PyAppify launcher compatibility
+        id: pyappify_compat
+        shell: pwsh
+        run: |
+          $pkgUpdatePath = Join-Path (Get-Location) 'pyappify\package_update.py'
+          $hasPortableApi = $false
+          if (Test-Path -LiteralPath $pkgUpdatePath) {
+            $code = Get-Content -LiteralPath $pkgUpdatePath -Raw
+            if ($code -match '(?m)^(PORTABLE_LAUNCHER_API\s*=|def install_portable_launcher\()') {
+              $hasPortableApi = $true
+            }
+          }
+          if ($hasPortableApi) {
+            "launcher_version=v2.0.0" >> $env:GITHUB_OUTPUT
+            Write-Host "Detected pyappify >= 1.0.29 (PORTABLE_LAUNCHER_API); using PyAppify v2.0.0"
+          } else {
+            "launcher_version=v1.2.9" >> $env:GITHUB_OUTPUT
+            Write-Host "Detected pyappify 1.0.28; using PyAppify v1.2.9"
+          }
 
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            pyproject.toml
+      - name: Prepare local source tree for packaging
+        shell: pwsh
+        run: |
+          # Un-ignore inlined ./ok and ./pyappify so pyappify-action's local-source snapshot
+          # (git ls-files --cached --others --exclude-standard) includes the scrubbed runtime trees.
+          if (Test-Path -LiteralPath '.gitignore') {
+            $filtered = Get-Content -LiteralPath '.gitignore' | Where-Object {
+              $_.Trim() -notin @('ok', 'ok/', 'pyappify', 'pyappify/')
+            }
+            Set-Content -LiteralPath '.gitignore' -Value $filtered -Encoding UTF8
+          }
 
-      - name: Install dependencies
-        run: python .github/scripts/install_dependencies.py
+          # Prune test screenshots (141 MB) and dev/CI folders before local-source snapshotting.
+          @('tests', 'docs', 'fork', '.github', '.agents', '.codex', 'src-win-launcher') | ForEach-Object {
+            if (Test-Path -LiteralPath $_) {
+              Remove-Item -LiteralPath $_ -Recurse -Force
+              Write-Host "Pruned $_ from packaging workspace"
+            }
+          }
 
-      - name: Prepare release requirements
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python -m ok.update.inline_ok_requirements --tag "$env:RELEASE_TAG"
+          $okFiles = @(git ls-files --cached --others --exclude-standard ok)
+          $pyappifyFiles = @(git ls-files --cached --others --exclude-standard pyappify)
+          Write-Host "Packaged inlined files: ok=$($okFiles.Count), pyappify=$($pyappifyFiles.Count)"
+          if ($okFiles.Count -eq 0 -or $pyappifyFiles.Count -eq 0) {
+            throw "Inlined ok/ or pyappify/ directories are not visible to git ls-files for local-source packaging!"
+          }
 
-      # Setups install with git and pip, and update with git. The full zip (package_update) is the
-      # portable package for MirrorChyan and ok-manager: it updates by downloading changed files.
-      # When signing, this builds only the launcher exe; "Build installers" packages the signed one.
       - name: Build setups and update packages
         id: build_executable
-        uses: ok-oldking/pyappify-action@4e13bc711c069890e776a507e4c6a52cbb36820f
+        uses: ok-oldking/pyappify-action@d1fd1b478b97208e800bf0251057188020271ea0
         if: env.BUILD_EXE == 'true'
         with:
-          version: v1.2.9
+          version: ${{ steps.pyappify_compat.outputs.launcher_version }}
+          app_version: ${{ needs.validate.outputs.release_tag }}
+          use_git_url: false
           build_setup: true
-          build_exe_only: ${{ env.SIGN_BUILD == 'true' }}
+          build_exe_only: false
           add_version_name: true
           package_update: true
+          package_zip: false
 
-      - name: Upload portable executable for signing
-        id: upload_executable
-        uses: actions/upload-artifact@v4
-        if: env.BUILD_EXE == 'true' && env.SIGN_BUILD == 'true'
-        with:
-          name: portable-executable-to-sign
-          path: ${{ steps.build_executable.outputs.exe-path }}
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Sign portable executable
-        id: sign_executable
-        uses: signpath/github-action-submit-signing-request@v2.2
-        if: env.BUILD_EXE == 'true' && env.SIGN_BUILD == 'true'
-        with:
-          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          organization-id: '639bc6dd-9623-43cd-ac75-50a445898012'
-          project-slug: 'ok-wuthering-waves'
-          signing-policy-slug: 'release-signing'
-          artifact-configuration-slug: 'single-exe'
-          github-artifact-id: '${{ steps.upload_executable.outputs.artifact-id }}'
-          wait-for-completion: false
-
-      - name: Approve portable executable signing
-        uses: fjogeleit/http-request-action@v1
-        if: env.BUILD_EXE == 'true' && env.SIGN_BUILD == 'true'
-        with:
-          url: 'https://app.signpath.io/API/v1/639bc6dd-9623-43cd-ac75-50a445898012/SigningRequests/${{ steps.sign_executable.outputs.signing-request-id }}/Approve'
-          method: POST
-          bearerToken: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          contentType: application/json
-          data: '{}'
-          preventFailureOnNoResponse: true
-          retry: 60
-          retryWait: 10000
-
-      - name: Download signed portable executable
-        if: env.BUILD_EXE == 'true' && env.SIGN_BUILD == 'true'
+      - name: Verify and hash release assets
+        id: asset_hashes
+        if: env.BUILD_EXE == 'true'
         shell: pwsh
-        env:
-          SIGNING_REQUEST_ID: ${{ steps.sign_executable.outputs.signing-request-id }}
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          OUTPUT_DIRECTORY: ${{ steps.build_executable.outputs.exe-folder }}
         run: |
-          $baseUrl = "https://app.signpath.io/API/v1/639bc6dd-9623-43cd-ac75-50a445898012/SigningRequests/$env:SIGNING_REQUEST_ID"
-          $headers = @{ Authorization = "Bearer $env:SIGNPATH_API_TOKEN" }
-          $deadline = (Get-Date).AddSeconds(60000)
-
-          do {
-            $status = Invoke-RestMethod -Uri "$baseUrl/Status" -Headers $headers
-            Write-Host "SignPath status: $($status.status) ($($status.workflowStatus))"
-
-            if ($status.status -eq 'Completed') {
-              break
+          # When PyAppify v2.0.0 + pyappify>=1.0.29 builds self-updating *-setup-*-http-update.exe
+          # installers, prune the redundant offline-only plain *-setup-<ver>.exe per profile.
+          foreach ($profileName in @('China', 'Global')) {
+            $httpInstallers = @(Get-ChildItem -Path (Join-Path 'pyappify_dist' "lunar-helper-win32-$profileName-setup-*-http-update.exe") -File -ErrorAction SilentlyContinue)
+            if ($httpInstallers.Count -gt 0) {
+              Get-ChildItem -Path (Join-Path 'pyappify_dist' "lunar-helper-win32-$profileName-setup-*.exe") -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notlike '*-http-update.exe' } |
+                ForEach-Object {
+                  Write-Host "Pruning redundant offline-only installer $($_.Name) in favor of -http-update.exe"
+                  Remove-Item -LiteralPath $_.FullName -Force
+                }
             }
+          }
 
-            if ($status.isFinalStatus) {
-              throw "SignPath request ended with status '$($status.status)' ($($status.workflowStatus))."
+          $files = @(Get-ChildItem pyappify_dist -File | Sort-Object Name)
+          if ($files.Count -eq 0) {
+            throw "No release assets were produced in pyappify_dist."
+          }
+          $unexpected = @($files | Where-Object { $_.Name -notlike 'lunar-helper-win32-*' })
+          if ($unexpected.Count -gt 0) {
+            throw "Unexpected non-lunar-helper assets in pyappify_dist: $($unexpected.Name -join ', ')"
+          }
+          foreach ($requiredPattern in @(
+            'lunar-helper-win32-China-update.json',
+            'lunar-helper-win32-Global-update.json',
+            'lunar-helper-win32-China-full-*.zip',
+            'lunar-helper-win32-Global-full-*.zip',
+            'lunar-helper-win32-China-setup-*.exe',
+            'lunar-helper-win32-Global-setup-*.exe'
+          )) {
+            if (-not (Get-ChildItem -Path (Join-Path 'pyappify_dist' $requiredPattern) -ErrorAction SilentlyContinue)) {
+              throw "Missing expected release asset matching '$requiredPattern' in pyappify_dist."
             }
-
-            if ((Get-Date) -ge $deadline) {
-              throw 'Timed out waiting for SignPath to sign the portable executable.'
-            }
-
-            Start-Sleep -Seconds 10
-          } while ($true)
-
-          $archivePath = Join-Path $env:RUNNER_TEMP 'signed-portable-executable.zip'
-          $outputDirectory = [System.IO.Path]::GetFullPath($env:OUTPUT_DIRECTORY)
-          New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
-          Invoke-WebRequest -Uri "$baseUrl/SignedArtifact" -Headers $headers -OutFile $archivePath
-          Expand-Archive -LiteralPath $archivePath -DestinationPath $outputDirectory -Force
-
-      - name: Build installers
-        id: build_installers
-        uses: ok-oldking/pyappify-action@4e13bc711c069890e776a507e4c6a52cbb36820f
-        if: env.BUILD_EXE == 'true' && env.SIGN_BUILD == 'true'
-        with:
-          version: v1.2.9
-          build_setup: true
-          add_version_name: true
-          package_update: true
-
-      - name: Upload China installer for signing
-        id: upload_china_installer
-        uses: actions/upload-artifact@v4
-        if: env.BUILD_EXE == 'true' && env.SIGN_BUILD == 'true'
-        with:
-          name: china-installer-to-sign
-          path: pyappify_dist/ok-ww-win32-China-setup-*.exe
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Sign China installer
-        id: sign_china_installer
-        uses: signpath/github-action-submit-signing-request@v2.2
-        if: env.BUILD_EXE == 'true' && env.SIGN_BUILD == 'true'
-        with:
-          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          organization-id: '639bc6dd-9623-43cd-ac75-50a445898012'
-          project-slug: 'ok-wuthering-waves'
-          signing-policy-slug: 'release-signing'
-          artifact-configuration-slug: 'setupexe'
-          github-artifact-id: '${{ steps.upload_china_installer.outputs.artifact-id }}'
-          wait-for-completion: false
-
-      - name: Approve China installer signing
-        uses: fjogeleit/http-request-action@v1
-        if: env.BUILD_EXE == 'true' && env.SIGN_BUILD == 'true'
-        with:
-          url: 'https://app.signpath.io/API/v1/639bc6dd-9623-43cd-ac75-50a445898012/SigningRequests/${{ steps.sign_china_installer.outputs.signing-request-id }}/Approve'
-          method: POST
-          bearerToken: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          contentType: application/json
-          data: '{}'
-          preventFailureOnNoResponse: true
-          retry: 60
-          retryWait: 10000
-
-      - name: Download signed China installer
-        if: env.BUILD_EXE == 'true' && env.SIGN_BUILD == 'true'
-        shell: pwsh
-        env:
-          SIGNING_REQUEST_ID: ${{ steps.sign_china_installer.outputs.signing-request-id }}
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-        run: |
-          $baseUrl = "https://app.signpath.io/API/v1/639bc6dd-9623-43cd-ac75-50a445898012/SigningRequests/$env:SIGNING_REQUEST_ID"
-          $headers = @{ Authorization = "Bearer $env:SIGNPATH_API_TOKEN" }
-          $deadline = (Get-Date).AddSeconds(60000)
-
-          do {
-            $status = Invoke-RestMethod -Uri "$baseUrl/Status" -Headers $headers
-            Write-Host "SignPath status: $($status.status) ($($status.workflowStatus))"
-
-            if ($status.status -eq 'Completed') {
-              break
-            }
-
-            if ($status.isFinalStatus) {
-              throw "SignPath request ended with status '$($status.status)' ($($status.workflowStatus))."
-            }
-
-            if ((Get-Date) -ge $deadline) {
-              throw 'Timed out waiting for SignPath to sign the China installer.'
-            }
-
-            Start-Sleep -Seconds 10
-          } while ($true)
-
-          $archivePath = Join-Path $env:RUNNER_TEMP 'signed-china-installer.zip'
-          $outputDirectory = [System.IO.Path]::GetFullPath('pyappify_dist')
-          New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
-          Invoke-WebRequest -Uri "$baseUrl/SignedArtifact" -Headers $headers -OutFile $archivePath
-          Expand-Archive -LiteralPath $archivePath -DestinationPath $outputDirectory -Force
+          }
+          $hashes = $files | ForEach-Object {
+            "$($_.Name)=$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant())"
+          }
+          $hashes | Write-Host
+          "hashes=$($hashes -join ' ')" >> $env:GITHUB_OUTPUT
 
       - name: Stage release assets
         uses: actions/upload-artifact@v4
         if: env.BUILD_EXE == 'true'
         with:
           name: release-assets
-          path: pyappify_dist/*
+          path: pyappify_dist/lunar-helper-win32-*
           if-no-files-found: error
           retention-days: 7
 
   publish:
-    name: 4 · Publish
-    needs: [ synchronize, package ]
+    name: 3 · Publish
+    needs: [ validate, package ]
     runs-on: ubuntu-latest
 
     steps:
       - name: Check out source
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.validate.outputs.release_tag }}
           persist-credentials: false
 
       - name: Download release assets
@@ -402,18 +373,34 @@ jobs:
           name: release-assets
           path: pyappify_dist
 
-      - name: Get app version
-        id: app_version
+      - name: Check release assets
         shell: bash
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        env:
+          EXPECTED: ${{ needs.package.outputs.asset_hashes }}
+        run: |
+          [ -n "$EXPECTED" ] || { echo "::error::The package job recorded no asset hashes."; exit 1; }
+          failed=0
+          for entry in $EXPECTED; do
+            name="${entry%=*}"
+            expected="${entry##*=}"
+            actual=$(sha256sum "pyappify_dist/$name" 2>/dev/null | cut -d' ' -f1 || true)
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::$name is ${actual:-missing}, expected $expected"
+              failed=1
+            fi
+          done
+          extra=$(ls pyappify_dist | wc -l)
+          [ "$extra" -eq "$(wc -w <<< "$EXPECTED")" ] || { echo "::error::pyappify_dist holds $extra files"; failed=1; }
+          [ "$failed" -eq 0 ] && echo "All $(wc -w <<< "$EXPECTED") release assets downloaded intact."
+          exit "$failed"
 
       - name: Generate release notes
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          START_TAG: ${{ needs.synchronize.outputs.start_tag }}
-          END_TAG: ${{ needs.synchronize.outputs.end_tag }}
-          FALLBACK_CHANGES: ${{ needs.synchronize.outputs.changes }}
+          RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
+          START_TAG: ${{ needs.validate.outputs.start_tag }}
+          END_TAG: ${{ needs.validate.outputs.end_tag }}
+          FALLBACK_CHANGES: ${{ needs.validate.outputs.changes }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -426,16 +413,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          tag_name: ${{ needs.validate.outputs.release_tag }}
+          name: ${{ needs.validate.outputs.release_tag }}
           body_path: release_notes.md
           draft: false
-          prerelease: ${{ needs.synchronize.outputs.is_release != 'true' }}
-          files: pyappify_dist/*
-
-      - name: Trigger distribution workflows
-        if: needs.synchronize.outputs.is_release == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh workflow run --repo "$GITHUB_REPOSITORY" mirrorchyan_uploading
-          gh workflow run --repo "$GITHUB_REPOSITORY" mirrorchyan_release_note
+          prerelease: ${{ needs.validate.outputs.is_release != 'true' }}
+          files: pyappify_dist/lunar-helper-win32-*

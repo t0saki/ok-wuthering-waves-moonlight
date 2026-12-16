@@ -2,7 +2,7 @@ src
 ok
 config.py
 main.py
-ok-ww.exe
+lunar-helper.exe
 readme
 README.md
 assets
@@ -12,6 +12,7 @@ main_debug.py
 i18n
 pyappify
 pyappify.yml
+configs/custom_teams
 CHANGELOG.md
 CHANGELOG.zh-CN.md
 CHANGELOG.zh-TW.md

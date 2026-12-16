@@ -34,12 +34,11 @@ base_dir = "src"
 extensions = find_pyx_packages(base_dir)
 
 setuptools.setup(
-    name="ok-ww",
+    name="lunar-helper",
     version="0.0.1",
-    author="ok-oldking",
-    author_email="firedcto@gmail.com",
-    description="Automation with Computer Vision for Python",
-    url="https://github.com/ok-oldking/ok-script",
+    author="t0saki",
+    description="Lunar Helper desktop utility",
+    url="https://github.com/t0saki/ok-wuthering-waves-moonlight",
     packages=setuptools.find_packages(),
     include_package_data=True,
     classifiers=[

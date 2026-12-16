@@ -14,6 +14,12 @@ class Globals:
         self.mini_map_arrow = None
         self.logged_in = False
 
+    def on_show_main_window(self, main_window):
+        from src.disguise import apply_window_disguise, bind_disguise_config_refresh
+
+        apply_window_disguise(main_window)
+        bind_disguise_config_refresh(main_window)
+
     @property
     def yolo_model(self):
         if self._yolo_model is None:

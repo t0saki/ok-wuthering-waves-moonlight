@@ -319,3 +319,7 @@ config = {
     }
 
 }
+
+from src.disguise import apply_config_disguise  # noqa: E402
+
+apply_config_disguise(config)

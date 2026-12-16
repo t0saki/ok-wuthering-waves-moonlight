@@ -1,0 +1,436 @@
+name: Upstream Sync & Auto-Release
+run-name: Upstream sync · ${{ inputs.upstream_ref || 'scheduled/latest' }}
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Upstream tag or ref to sync (leave empty for latest upstream stable v* tag)'
+        required: false
+        default: ''
+        type: string
+      include_prerelease:
+        description: 'Include upstream prerelease tags when discovering latest tag'
+        required: false
+        default: false
+        type: boolean
+      force_release:
+        description: 'Build and publish a new 4-part fork release even if upstream tag is already merged'
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: 'Run merge, invariant verification, and tests without pushing commits, tags, or releases'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+env:
+  PYTHON_VERSION: '3.12'
+  PYTHONIOENCODING: 'UTF-8'
+  PYTHONLEGACYWINDOWSSTDIO: 'UTF-8'
+
+jobs:
+  sync:
+    name: 1 · Sync & Verify Upstream
+    runs-on: windows-latest
+    outputs:
+      released: ${{ steps.publish_tag.outputs.released }}
+      fork_tag: ${{ steps.publish_tag.outputs.fork_tag }}
+      upstream_tag: ${{ steps.discover.outputs.base_tag }}
+
+    steps:
+      - name: Configure git before checkout
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global merge.ours.driver true
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
+
+      - name: Check out fork repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+
+      - name: Fetch upstream repository and tags
+        shell: pwsh
+        run: |
+          $upstreamUrl = 'https://github.com/ok-oldking/ok-wuthering-waves.git'
+          $remotes = @(git remote)
+          if ($remotes -contains 'upstream') {
+            git remote set-url upstream $upstreamUrl
+          } else {
+            git remote add upstream $upstreamUrl
+          }
+          git fetch upstream --tags --prune
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to fetch upstream tags from $upstreamUrl"
+          }
+          git fetch origin --tags
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to fetch origin tags"
+          }
+
+      - name: Discover target upstream tag
+        id: discover
+        shell: pwsh
+        env:
+          INPUT_UPSTREAM_REF: ${{ inputs.upstream_ref || '' }}
+          INPUT_INCLUDE_PRERELEASE: ${{ inputs.include_prerelease == true && 'true' || 'false' }}
+          INPUT_FORCE_RELEASE: ${{ inputs.force_release == true && 'true' || 'false' }}
+        run: |
+          $cliArgs = @('.github/scripts/sync_upstream_ci.py', 'discover', '--remote', 'upstream')
+          if ($env:INPUT_UPSTREAM_REF -and $env:INPUT_UPSTREAM_REF.Trim()) {
+            $cliArgs += @('--upstream-ref', $env:INPUT_UPSTREAM_REF.Trim())
+          }
+          if ($env:INPUT_INCLUDE_PRERELEASE -eq 'true') {
+            $cliArgs += '--include-prerelease'
+          }
+          if ($env:INPUT_FORCE_RELEASE -eq 'true') {
+            $cliArgs += '--force-release'
+          }
+          python @cliArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "Upstream target discovery failed with exit code $LASTEXITCODE"
+          }
+          "SYNC_FAILURE_KIND=" >> $env:GITHUB_ENV
+
+      - name: Install merge helper libraries
+        if: steps.discover.outputs.needs_sync == 'true'
+        shell: pwsh
+        run: |
+          python -m pip install --quiet polib PyYAML
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to install polib/PyYAML for merge reconciliation"
+          }
+
+      - name: Merge upstream ref and auto-resolve fork files & i18n
+        id: merge
+        if: steps.discover.outputs.needs_sync == 'true'
+        shell: pwsh
+        env:
+          TARGET_REF: ${{ steps.discover.outputs.target_ref }}
+          BASE_TAG: ${{ steps.discover.outputs.base_tag }}
+          ALREADY_MERGED: ${{ steps.discover.outputs.already_merged }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $safeTag = ($env:TARGET_REF -replace '[^A-Za-z0-9._-]', '-')
+          $diagBranch = "sync/upstream-$safeTag"
+          "DIAGNOSTIC_BRANCH=$diagBranch" >> $env:GITHUB_ENV
+
+          if ($env:ALREADY_MERGED -eq 'true') {
+            Write-Host "Upstream $($env:TARGET_REF) is already an ancestor of HEAD; ensuring fork metadata."
+            python .github/scripts/sync_upstream_ci.py ensure-metadata
+            if ($LASTEXITCODE -ne 0) {
+              throw "ensure-metadata failed with exit code $LASTEXITCODE"
+            }
+            exit 0
+          }
+
+          Write-Host "Merging upstream $($env:TARGET_REF) into $($env:TARGET_BRANCH)..."
+          $ErrorActionPreference = 'Continue'
+          & git merge --no-commit --no-ff "$env:TARGET_REF" 2>&1 | ForEach-Object { "$_" }
+          $rawMergeExit = $LASTEXITCODE
+          Write-Host "Initial git merge exit code: $rawMergeExit; running fork auto-resolver..."
+
+          & python .github/scripts/sync_upstream_ci.py resolve-merge 2>&1 | ForEach-Object { "$_" }
+          $resolveExit = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+
+          if ($resolveExit -ne 0) {
+            $detailsPath = Join-Path $env:RUNNER_TEMP 'sync_failure_details.txt'
+            $reportPath = Join-Path $env:RUNNER_TEMP 'diagnostic_report.md'
+            $statusOut = (git status --short | Out-String)
+            $diffOut = (git diff | Out-String)
+            Set-Content -LiteralPath $detailsPath -Value ($statusOut + "`n" + $diffOut) -Encoding UTF8
+
+            python .github/scripts/sync_upstream_ci.py format-report `
+              --kind conflict `
+              --upstream-ref "$env:TARGET_REF" `
+              --diagnostic-branch "$diagBranch" `
+              --target-branch "$env:TARGET_BRANCH" `
+              --details-file "$detailsPath" `
+              --run-url "$env:RUN_URL" `
+              --output "$reportPath"
+
+            # Stage unresolved files on detached/diagnostic commit so the PR diff shows conflict markers.
+            git add -A
+            git commit --no-verify -m "WIP: Merge upstream $($env:TARGET_REF) (manual conflict resolution required)"
+            "SYNC_FAILURE_KIND=conflict" >> $env:GITHUB_ENV
+            "DIAGNOSTIC_REPORT_PATH=$reportPath" >> $env:GITHUB_ENV
+            exit 0
+          }
+
+          # Commit clean merge if staged changes or MERGE_HEAD exist.
+          $ErrorActionPreference = 'Continue'
+          $mergeHeadOut = (& git rev-parse -q --verify MERGE_HEAD 2>&1)
+          $hasMergeHead = ($LASTEXITCODE -eq 0 -and [bool]$mergeHeadOut)
+          & git diff --cached --quiet
+          $hasStaged = ($LASTEXITCODE -ne 0)
+          $ErrorActionPreference = 'Stop'
+          if ($hasMergeHead -or $hasStaged) {
+            git commit --no-edit -m "Merge upstream $($env:TARGET_REF) into $($env:TARGET_BRANCH)"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to create merge commit for $($env:TARGET_REF)"
+            }
+          }
+
+      - name: Install merged dependencies
+        if: steps.discover.outputs.needs_sync == 'true' && env.SYNC_FAILURE_KIND == ''
+        shell: pwsh
+        env:
+          TARGET_REF: ${{ steps.discover.outputs.target_ref }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $logPath = Join-Path $env:RUNNER_TEMP 'install_deps.log'
+          $ErrorActionPreference = 'Continue'
+          & python .github/scripts/install_dependencies.py 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $logPath
+          $cmdExit = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          if ($cmdExit -ne 0) {
+            $reportPath = Join-Path $env:RUNNER_TEMP 'diagnostic_report.md'
+            python .github/scripts/sync_upstream_ci.py format-report `
+              --kind test_failure `
+              --upstream-ref "$env:TARGET_REF" `
+              --diagnostic-branch "$env:DIAGNOSTIC_BRANCH" `
+              --target-branch "$env:TARGET_BRANCH" `
+              --details-file "$logPath" `
+              --run-url "$env:RUN_URL" `
+              --output "$reportPath"
+            "SYNC_FAILURE_KIND=test_failure" >> $env:GITHUB_ENV
+            "DIAGNOSTIC_REPORT_PATH=$reportPath" >> $env:GITHUB_ENV
+          }
+          exit 0
+
+      - name: Verify fork invariants
+        if: steps.discover.outputs.needs_sync == 'true' && env.SYNC_FAILURE_KIND == ''
+        shell: pwsh
+        env:
+          TARGET_REF: ${{ steps.discover.outputs.target_ref }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $logPath = Join-Path $env:RUNNER_TEMP 'invariants.log'
+          $ErrorActionPreference = 'Continue'
+          & python .github/scripts/verify_fork_invariants.py 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $logPath
+          $cmdExit = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          if ($cmdExit -ne 0) {
+            $reportPath = Join-Path $env:RUNNER_TEMP 'diagnostic_report.md'
+            python .github/scripts/sync_upstream_ci.py format-report `
+              --kind invariant_failure `
+              --upstream-ref "$env:TARGET_REF" `
+              --diagnostic-branch "$env:DIAGNOSTIC_BRANCH" `
+              --target-branch "$env:TARGET_BRANCH" `
+              --details-file "$logPath" `
+              --run-url "$env:RUN_URL" `
+              --output "$reportPath"
+            "SYNC_FAILURE_KIND=invariant_failure" >> $env:GITHUB_ENV
+            "DIAGNOSTIC_REPORT_PATH=$reportPath" >> $env:GITHUB_ENV
+          }
+          exit 0
+
+      - name: Run unit test suite
+        if: steps.discover.outputs.needs_sync == 'true' && env.SYNC_FAILURE_KIND == ''
+        timeout-minutes: 25
+        shell: pwsh
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          QT_QPA_PLATFORM: 'offscreen'
+          OK_DISABLE_FILE_LOG: '1'
+          TARGET_REF: ${{ steps.discover.outputs.target_ref }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $logPath = Join-Path $env:RUNNER_TEMP 'unit_tests.log'
+          $ErrorActionPreference = 'Continue'
+          & python -u fork/run_tests_safe.py 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $logPath
+          $cmdExit = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          if ($cmdExit -ne 0) {
+            $reportPath = Join-Path $env:RUNNER_TEMP 'diagnostic_report.md'
+            python .github/scripts/sync_upstream_ci.py format-report `
+              --kind test_failure `
+              --upstream-ref "$env:TARGET_REF" `
+              --diagnostic-branch "$env:DIAGNOSTIC_BRANCH" `
+              --target-branch "$env:TARGET_BRANCH" `
+              --details-file "$logPath" `
+              --run-url "$env:RUN_URL" `
+              --output "$reportPath"
+            "SYNC_FAILURE_KIND=test_failure" >> $env:GITHUB_ENV
+            "DIAGNOSTIC_REPORT_PATH=$reportPath" >> $env:GITHUB_ENV
+          }
+          exit 0
+
+      - name: Report merge conflict or verification failure via PR & Issue
+        if: steps.discover.outputs.needs_sync == 'true' && env.SYNC_FAILURE_KIND != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+          TARGET_REF: ${{ steps.discover.outputs.target_ref }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $reportPath = $env:DIAGNOSTIC_REPORT_PATH
+          if ($reportPath -and (Test-Path -LiteralPath $reportPath)) {
+            Get-Content -LiteralPath $reportPath >> $env:GITHUB_STEP_SUMMARY
+          }
+
+          if ($env:DRY_RUN -eq 'true') {
+            Write-Warning "Dry-run enabled; skipping diagnostic branch push and PR/Issue creation."
+            exit 1
+          }
+
+          $diagBranch = $env:DIAGNOSTIC_BRANCH
+          Write-Host "Pushing diagnostic branch $diagBranch to origin (default branch untouched)..."
+          $ErrorActionPreference = 'Continue'
+          & git push --force origin "HEAD:refs/heads/$diagBranch" 2>&1 | ForEach-Object { "$_" }
+          $pushExit = $LASTEXITCODE
+          if ($pushExit -ne 0) {
+            Write-Warning "Could not push diagnostic branch $diagBranch (exit $pushExit)."
+          }
+
+          $reasonLabel = switch ($env:SYNC_FAILURE_KIND) {
+            'conflict'          { 'manual conflict resolution needed' }
+            'invariant_failure' { 'fork invariant check failed' }
+            default             { 'unit test suite failed' }
+          }
+          $title = "[Upstream Sync] $($env:TARGET_REF) — $reasonLabel"
+
+          # Idempotently create or update diagnostic Pull Request.
+          $existingPrLines = @(& gh pr list --repo "$env:GITHUB_REPOSITORY" --head "$diagBranch" --base "$env:TARGET_BRANCH" --state open --json number 2>$null)
+          $prListExit = $LASTEXITCODE
+          $existingPrJson = ($existingPrLines -join "`n").Trim()
+          if ($prListExit -eq 0 -and $existingPrJson) {
+            $existingPrs = @($existingPrJson | ConvertFrom-Json)
+            if ($existingPrs.Count -gt 0) {
+              $prNum = $existingPrs[0].number
+              & gh pr edit $prNum --repo "$env:GITHUB_REPOSITORY" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
+              Write-Host "Updated existing diagnostic PR #$prNum"
+            } else {
+              & gh pr create --repo "$env:GITHUB_REPOSITORY" --base "$env:TARGET_BRANCH" --head "$diagBranch" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
+              if ($LASTEXITCODE -ne 0) {
+                Write-Warning "gh pr create returned non-zero (ensure 'Allow GitHub Actions to create and approve pull requests' is enabled in Repo Settings -> Actions -> General)."
+              }
+            }
+          }
+
+          # Idempotently create or update tracking Issue.
+          $titlePrefix = "[Upstream Sync] $($env:TARGET_REF)"
+          $existingIssueLines = @(& gh issue list --repo "$env:GITHUB_REPOSITORY" --state open --search "`"$titlePrefix`" in:title" --json number,title 2>$null)
+          $issueListExit = $LASTEXITCODE
+          $existingIssueJson = ($existingIssueLines -join "`n").Trim()
+          if ($issueListExit -eq 0 -and $existingIssueJson) {
+            $issues = @($existingIssueJson | ConvertFrom-Json | Where-Object { $_.title.StartsWith($titlePrefix) })
+            if ($issues.Count -gt 0) {
+              $issueNum = $issues[0].number
+              & gh issue edit $issueNum --repo "$env:GITHUB_REPOSITORY" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
+              Write-Host "Updated existing tracking Issue #$issueNum"
+            } else {
+              & gh issue create --repo "$env:GITHUB_REPOSITORY" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
+              if ($LASTEXITCODE -ne 0) {
+                Write-Warning "gh issue create returned non-zero (ensure Issues are enabled in Repo Settings)."
+              }
+            }
+          } else {
+            Write-Warning "Skipping tracking Issue lookup/creation (Issues may be disabled in Repo Settings)."
+          }
+
+          $ErrorActionPreference = 'Stop'
+          throw "Upstream sync for $($env:TARGET_REF) stopped due to $($env:SYNC_FAILURE_KIND); diagnostic branch '$diagBranch' pushed."
+
+      - name: Prepare changelog, tag 4-part fork release, and push
+        id: publish_tag
+        if: steps.discover.outputs.needs_sync == 'true' && env.SYNC_FAILURE_KIND == ''
+        shell: pwsh
+        env:
+          BASE_TAG: ${{ steps.discover.outputs.base_tag }}
+          TARGET_REF: ${{ steps.discover.outputs.target_ref }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          $forkTag = (python .github/scripts/sync_upstream_ci.py next-tag --upstream-tag "$env:BASE_TAG" | Select-Object -Last 1).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $forkTag) {
+            throw "Failed to compute next 4-part fork tag for $($env:BASE_TAG)"
+          }
+          Write-Host "Computed fork release tag: $forkTag (from upstream $($env:BASE_TAG))"
+
+          python .github/scripts/sync_upstream_ci.py clone-changelogs `
+            --upstream-tag "$env:BASE_TAG" `
+            --fork-tag "$forkTag"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to clone CHANGELOG*.md section for $forkTag"
+          }
+
+          if ($env:DRY_RUN -eq 'true') {
+            Write-Host "Dry-run complete: merge, invariants, tests, and changelog generation passed for $forkTag."
+            "released=false" >> $env:GITHUB_OUTPUT
+            "fork_tag=$forkTag" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+
+          git add CHANGELOG*.md
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "chore(release): prepare $forkTag (upstream $($env:BASE_TAG))"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to commit CHANGELOG*.md updates for $forkTag"
+            }
+          }
+
+          git tag -a "$forkTag" -m "Release $forkTag (synced from upstream $($env:BASE_TAG))"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to create annotated tag $forkTag"
+          }
+
+          git push origin "HEAD:refs/heads/$($env:TARGET_BRANCH)" "refs/tags/$forkTag"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to push $($env:TARGET_BRANCH) and $forkTag to origin"
+          }
+
+          "released=true" >> $env:GITHUB_OUTPUT
+          "fork_tag=$forkTag" >> $env:GITHUB_OUTPUT
+          Write-Host "Pushed $($env:TARGET_BRANCH) and annotated tag $forkTag."
+
+  release:
+    name: 2 · Build & Publish Fork Release
+    needs: sync
+    if: needs.sync.outputs.released == 'true' && needs.sync.outputs.fork_tag != ''
+    uses: ./.github/workflows/build.yml
+    with:
+      release_tag: ${{ needs.sync.outputs.fork_tag }}
+    secrets: inherit
