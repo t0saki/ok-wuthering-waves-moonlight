@@ -2,6 +2,41 @@
 
 El historial comienza en v3.0.0.
 
+## v3.8.31 (2026-12-16)
+- Se añadieron instaladores sin conexión que terminan en `-http-update.exe`. Se actualizan con paquetes ZIP sin Git ni pip. Los instaladores originales siguen disponibles.
+- Los paquetes portátiles incluyen `ok-ww.exe` y `ok-ww.cmd`. Si actualizas una versión que solo tenía el CMD, ejecútalo una vez para añadir el EXE.
+- El juego en la nube desde el navegador admite 1080p, 900p y 720p. El modo de compatibilidad opcional limita las pulsaciones repetidas de Esc al salir de los menús.
+- Al cambiar de cuenta, se comprueba el aviso de conexión antes de hacer clic y se cierran las ventanas del pase mensual y de recompensas que pueden impedir el cierre de sesión.
+
+## v3.8.30 (2026-12-13)
+- Se actualizó ok-script a 3.0.27b2. En una sesión secundaria de Windows el juego ya no se trae al frente cada medio segundo; solo pasa al frente cuando una tarea hace clic o pulsa una tecla, así que puedes usar la ventana de OK-WW mientras espera disparadores u observa la pantalla.
+
+## v3.8.29 (2026-12-13)
+- Selección de jefes semanales y Desafío de Forja: tras el primer desplazamiento de la lista de la Guía, se confirma la fila objetivo antes de pulsar, por lo que ya no se elige por error una fila más abajo (como la quinta) (#1894, #1895).
+- Canje de códigos de la transmisión: espera 3 segundos entre códigos, por lo que el segundo y el tercero ya no se envían seguidos (#1929).
+- Tarea diaria multicuenta: en una sesión secundaria de Windows ya no busca la ventana de inicio de sesión en tu propio escritorio y deja que el paso de inicio de sesión normal entre en la cuenta, por lo que ya no se detiene tras cambiar de cuenta. Si falla el clic en una cuenta de la lista, la selecciona con las teclas de flecha (#1921).
+
+## v3.8.28 (2026-12-12)
+- Nueva tarea «Canje de códigos de la transmisión 4.0» (aparece en segundo lugar hasta que los códigos caducan el 2026-12-14 00:00 UTC+8): canjea NEWFEDERATION, CHAPTEROFTHEYEAR y MECHREADY en Terminal > Ajustes > Otros ajustes > Cuenta y recoge las recompensas del correo. La tarea diaria y la tarea diaria multicuenta con configuración por cuenta la ejecutan una vez por cuenta (según el UID) y lo recuerdan; al ejecutar la tarea directamente siempre se canjea.
+- Se actualizó ok-script a 3.0.27b1. El juego en la nube ahora controla Chrome o Edge mediante el protocolo DevTools, por lo que ya no se instalan Playwright ni su entorno Node.js, y se prefiere Chrome a Edge (#1905).
+- Paquete más pequeño: OpenCV y OpenVINO usan ahora versiones mínimas con solo los módulos que necesita ok-ww.
+- Bloques de Rahai: vuelve a pulsar la ventana de recompensa (hasta 4 veces) mientras siga visible, en lugar de fallar tras un clic (#1893).
+
+## v3.8.26 (2026-12-11)
+- Se actualizó ok-script a 3.0.26. Al cerrar ok-ww, ahora solo se cierra la sesión secundaria de Windows si la inició ok-ww, por lo que ya no termina una sesión secundaria compartida con OK-Manager ni el juego que se ejecuta en ella. Las etiquetas de pestañas que no caben, como las pestañas de filtro de tareas en inglés, ahora se acortan con puntos suspensivos y muestran el nombre completo al pasar el ratón, en lugar de cortarse.
+- README y documentación: se recomienda OK-Manager para descargar y gestionar ok-ww, y se muestra un recorrido animado de la interfaz actual.
+
+## v3.8.25 (2026-12-10)
+- Se actualizó ok-script a 3.0.24. Las comprobaciones de posprocesamiento del controlador de GPU ahora omiten las sesiones RDP y se ejecutan de forma asíncrona, y se corrigió una condición de carrera en el respaldo de captura WGC al cambiar de clase de ventana.
+- Tareas diarias: sale correctamente de un dominio tras volver a iniciar sesión antes de abrir la página diaria, evitando fallos cuando el reinicio de sesión deja al personaje dentro de un dominio.
+- OCR de tiempo de reutilización de habilidades: recurre a un umbral para texto tenue cuando los dígitos de reutilización no se pueden leer, y corrige la relectura cruzada entre ranuras durante ese respaldo.
+
+## v3.8.24 (2026-12-09)
+- 3.8 GalGame: reintenta entrar en el viaje hasta 3 veces hasta salir del vestíbulo del evento, evitando clics repetidos en las páginas de recompensas y falsos errores de regreso al vestíbulo cuando un clic no se registra.
+- Farmeo de Ecos 4C: omite la teletransportación al jefe de mundo abierto para Fenrico al farmear dentro de un dominio para que los reinicios continuos funcionen normalmente.
+- Objetivo de cultivo: omite las filas ausentes o ya completadas de Materiales de habilidad en lugar de detenerse cuando la fila o los intentos semanales no aparecen.
+- Detección YOLO de Ecos: recurre a OpenVINO con una advertencia cuando `onnxruntime` no está disponible con `use_openvino` desactivado, y ajusta las opciones de sesión de DirectML y el preprocesamiento float32 en `OnnxYolo8Detect`.
+
 ## v3.8.21 (2026-12-07)
 - Se actualizó ok-script a 3.0.19. Los registros exportados ahora se limitan al último día y a 20 MB, y la escritura de registros se ejecuta fuera de los hilos que la invocan.
 - Se corrigió el reenfoque de enemigos para esperar brevemente tras pulsar el bloqueo y comprobar un fotograma nuevo antes de reintentar, evitando alternar repetidamente entre bloquear y desbloquear y la recursión de comprobación del pase mensual.

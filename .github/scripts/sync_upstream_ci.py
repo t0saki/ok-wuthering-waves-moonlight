@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from typing import Iterable, Sequence
 
 APP_SLUG = "lunar-helper"
@@ -239,14 +240,19 @@ def _run_git(
     args: Sequence[str],
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        ["git", *args],
-        cwd=str(repo_dir),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    for attempt in range(8):
+        result = subprocess.run(
+            ["git", *args],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if result.returncode != 0 and "index.lock" in (result.stderr or "") and attempt < 7:
+            time.sleep(0.15 * (attempt + 1))
+            continue
+        break
     if check and result.returncode != 0:
         raise RuntimeError(
             f"git {' '.join(args)} failed (exit {result.returncode}): {result.stderr.strip()}"
@@ -529,6 +535,20 @@ def merge_po_catalogs(
     return merged
 
 
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomically replace binary file via temp sibling (avoids Windows ERROR_USER_MAPPED_FILE / Errno 22)."""
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_bytes(data)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
 def compile_po_to_mo_bytes(po_file_or_text) -> bytes:
     """Deterministically compile a polib.POFile or .po text into binary .mo bytes."""
     import polib
@@ -583,17 +603,20 @@ def _restore_fork_owned_dir(repo_dir: Path, rel_dir: str) -> list[str]:
             if child.is_file() or child.is_symlink():
                 disk_paths.add(child.relative_to(repo_dir).as_posix())
 
-    for extra in sorted((idx_paths | disk_paths) - head_paths):
-        _run_git(repo_dir, ["rm", "-f", "--ignore-unmatch", "--", extra], check=True)
-        extra_file = repo_dir / extra
-        if extra_file.is_file() or extra_file.is_symlink():
-            extra_file.unlink()
-        restored.append(extra)
+    extras = sorted((idx_paths | disk_paths) - head_paths)
+    if extras:
+        _run_git(repo_dir, ["rm", "-f", "--ignore-unmatch", "--", *extras], check=True)
+        for extra in extras:
+            extra_file = repo_dir / extra
+            if extra_file.is_file() or extra_file.is_symlink():
+                extra_file.unlink()
+            restored.append(extra)
 
-    for head_path in sorted(head_paths):
-        _run_git(repo_dir, ["checkout", "HEAD", "--", head_path], check=True)
-        _run_git(repo_dir, ["add", "--", head_path], check=True)
-        restored.append(head_path)
+    sorted_head = sorted(head_paths)
+    if sorted_head:
+        _run_git(repo_dir, ["checkout", "HEAD", "--", *sorted_head], check=True)
+        _run_git(repo_dir, ["add", "--", *sorted_head], check=True)
+        restored.extend(sorted_head)
 
     return restored
 
@@ -606,11 +629,11 @@ def auto_resolve_merge_tree(repo_dir: Path) -> dict[str, object]:
     for rel_dir in FORK_OWNED_DIRS:
         resolved_files.extend(_restore_fork_owned_dir(repo_dir, rel_dir))
 
-    for rel_path in FORK_OWNED_FILES:
-        if _git_head_exists(repo_dir, rel_path):
-            _run_git(repo_dir, ["checkout", "HEAD", "--", rel_path], check=True)
-            _run_git(repo_dir, ["add", "--", rel_path], check=True)
-            resolved_files.append(rel_path)
+    existing_owned = [rel_path for rel_path in FORK_OWNED_FILES if _git_head_exists(repo_dir, rel_path)]
+    if existing_owned:
+        _run_git(repo_dir, ["checkout", "HEAD", "--", *existing_owned], check=True)
+        _run_git(repo_dir, ["add", "--", *existing_owned], check=True)
+        resolved_files.extend(existing_owned)
 
     unmerged = set(list_unmerged_files(repo_dir))
 
@@ -648,7 +671,7 @@ def auto_resolve_merge_tree(repo_dir: Path) -> dict[str, object]:
                     merged_po = merge_po_catalogs(ours_po, theirs_po, base_po_text=base_po)
                     po_text = str(merged_po)
                     po_path.write_text(po_text, encoding="utf-8", newline="\n")
-                    mo_path.write_bytes(merged_po.to_binary())
+                    _atomic_write_bytes(mo_path, merged_po.to_binary())
                     _run_git(repo_dir, ["add", "--", rel_po, rel_mo], check=True)
                     resolved_files.extend([rel_po, rel_mo])
                     continue
@@ -658,7 +681,7 @@ def auto_resolve_merge_tree(repo_dir: Path) -> dict[str, object]:
             po_content = po_path.read_text(encoding="utf-8")
             if "<<<<<<<" not in po_content:
                 parsed_po = polib.pofile(po_content)
-                mo_path.write_bytes(parsed_po.to_binary())
+                _atomic_write_bytes(mo_path, parsed_po.to_binary())
                 _run_git(repo_dir, ["add", "--", rel_po, rel_mo], check=True)
                 if rel_mo in unmerged and rel_mo not in resolved_files:
                     resolved_files.append(rel_mo)

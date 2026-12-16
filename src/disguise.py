@@ -194,6 +194,10 @@ def apply_config_disguise(config: dict) -> dict:
     existing_disguise_idx = None
     for idx, option in enumerate(global_configs):
         opt_name = getattr(option, "name", None)
+        if isinstance(getattr(option, "config_description", None), dict):
+            for desc_key, desc_val in list(option.config_description.items()):
+                if isinstance(desc_val, str) and "OK-WW" in desc_val:
+                    option.config_description[desc_key] = desc_val.replace("OK-WW", APP_BRAND)
         if opt_name == "Basic Options" and isinstance(getattr(option, "default_config", None), dict):
             for shortcut_key in ("Create Start Menu Shortcut", "Create Desktop Shortcut"):
                 if shortcut_key in option.default_config:
