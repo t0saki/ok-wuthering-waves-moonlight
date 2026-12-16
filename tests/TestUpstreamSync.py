@@ -411,6 +411,69 @@ class TestUpstreamSync(unittest.TestCase):
             self.assertIn("sync/upstream-v3.8.32", report)
             self.assertIn(".\\fork\\sync_upstream.ps1 v3.8.32", report)
 
+    def test_auto_resolve_preserves_entire_github_workflows_tree_for_github_token_push(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            upstream_dir = base_dir / "upstream"
+            fork_dir = base_dir / "fork"
+
+            _init_git_repo(upstream_dir)
+            wf_up = upstream_dir / ".github" / "workflows"
+            wf_up.mkdir(parents=True)
+            (wf_up / "build.yml").write_text("name: Upstream Build\n", encoding="utf-8")
+            (wf_up / "docs.yml").write_text("name: Upstream Docs\n", encoding="utf-8")
+            (wf_up / "issue-triage.md").write_text("# Upstream Triage v1\n", encoding="utf-8")
+            (upstream_dir / "src").mkdir()
+            (upstream_dir / "src" / "app.py").write_text("X = 1\n", encoding="utf-8")
+            _git(upstream_dir, "add", "-A")
+            _git(upstream_dir, "commit", "-m", "Upstream v3.8.23")
+            _git(upstream_dir, "tag", "v3.8.23")
+
+            _git(base_dir, "clone", "-q", str(upstream_dir), str(fork_dir))
+            _git(fork_dir, "config", "user.email", "fork@example.com")
+            _git(fork_dir, "config", "user.name", "Fork Bot")
+            _git(fork_dir, "config", "core.autocrlf", "false")
+            _git(fork_dir, "remote", "rename", "origin", "upstream")
+
+            wf_fork = fork_dir / ".github" / "workflows"
+            (wf_fork / "build.yml").write_text("name: Fork Build\n", encoding="utf-8")
+            (wf_fork / "docs.yml").write_text("name: Disabled Docs\nif: ${{ false }}\n", encoding="utf-8")
+            (wf_fork / "sync-upstream.yml").write_text("name: Fork Sync\n", encoding="utf-8")
+            (fork_dir / "src" / "app.py").write_text("X = 'fork'\n", encoding="utf-8")
+            _git(fork_dir, "add", "-A")
+            _git(fork_dir, "commit", "-m", "Fork customization")
+
+            # Upstream modifies issue-triage.md (untouched by fork), modifies build.yml,
+            # deletes docs.yml, adds a new workflow + nested markdown, and conflicts on src/app.py.
+            (wf_up / "build.yml").write_text("name: Upstream Build v2\n", encoding="utf-8")
+            (wf_up / "docs.yml").unlink()
+            (wf_up / "issue-triage.md").write_text("# Upstream Triage v2\n", encoding="utf-8")
+            (wf_up / "new-upstream.yml").write_text("name: New Upstream Workflow\n", encoding="utf-8")
+            (wf_up / "nested").mkdir()
+            (wf_up / "nested" / "prompt.md").write_text("prompt\n", encoding="utf-8")
+            (upstream_dir / "src" / "app.py").write_text("X = 'upstream_v2'\n", encoding="utf-8")
+            _git(upstream_dir, "add", "-A")
+            _git(upstream_dir, "commit", "-m", "Upstream v3.8.31")
+            _git(upstream_dir, "tag", "v3.8.31")
+
+            _git(fork_dir, "fetch", "upstream", "--tags", "-q")
+            head_before = _git(fork_dir, "rev-parse", "HEAD").stdout.strip()
+            _git(fork_dir, "merge", "--no-commit", "--no-ff", "v3.8.31", check=False)
+            res = sync_ci.auto_resolve_merge_tree(fork_dir)
+            self.assertFalse(res["clean"])
+            self.assertEqual(res["unresolved_files"], ["src/app.py"])
+
+            # Simulate sync-upstream.yml staging conflict commit (`git add -A` + `git commit`)
+            _git(fork_dir, "add", "-A")
+            _git(fork_dir, "commit", "--no-verify", "-m", "WIP conflict commit")
+
+            # Zero diff under .github/workflows against pre-merge HEAD so GITHUB_TOKEN push succeeds
+            wf_diff = _git(fork_dir, "diff", "--name-only", head_before, "HEAD", "--", ".github/workflows").stdout.strip()
+            self.assertEqual(wf_diff, "", f"Expected zero .github/workflows diff, got: {wf_diff}")
+            self.assertFalse((wf_fork / "new-upstream.yml").exists())
+            self.assertFalse((wf_fork / "nested" / "prompt.md").exists())
+            self.assertEqual((wf_fork / "issue-triage.md").read_text(encoding="utf-8"), "# Upstream Triage v1\n")
+
     def test_verify_fork_invariants_detects_missing_hooks_and_passes_valid_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

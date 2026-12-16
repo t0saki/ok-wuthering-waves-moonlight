@@ -24,6 +24,14 @@ FORK_REPO_URL = f"https://github.com/{FORK_REPO}"
 UPSTREAM_REPO = "ok-oldking/ok-wuthering-waves"
 UPSTREAM_REPO_URL = f"https://github.com/{UPSTREAM_REPO}"
 
+# Entire directories strictly owned by the downstream fork; every file under these
+# directories is forced to match HEAD ('ours') and any upstream-added files under
+# them are removed so upstream cannot inject workflows and GITHUB_TOKEN pushes never
+# hit GitHub's `.github/workflows/*` App permission restriction.
+FORK_OWNED_DIRS: tuple[str, ...] = (
+    ".github/workflows",
+)
+
 # Files strictly owned by the downstream fork; always resolved to HEAD ('ours')
 # during upstream merges even on modify/delete or add/add conflicts.
 FORK_OWNED_FILES: tuple[str, ...] = (
@@ -44,7 +52,9 @@ FORK_OWNED_FILES: tuple[str, ...] = (
     ".github/workflows/sync_issue_labels.yml",
     ".github/workflows/docs.yml",
     ".github/workflows/pull-request-review.lock.yml",
+    ".github/workflows/pull-request-review.md",
     ".github/workflows/issue-triage.lock.yml",
+    ".github/workflows/issue-triage.md",
     ".github/scripts/generate_release_notes.py",
     ".github/scripts/apply_build_disguise.py",
     ".github/scripts/sync_upstream_ci.py",
@@ -536,11 +546,66 @@ def _git_head_exists(repo_dir: Path, rel_path: str) -> bool:
     return _run_git(repo_dir, ["cat-file", "-e", f"HEAD:{rel_path}"], check=False).returncode == 0
 
 
+def _restore_fork_owned_dir(repo_dir: Path, rel_dir: str) -> list[str]:
+    """Force an entire directory (e.g. ``.github/workflows``) to match ``HEAD`` byte-for-byte.
+
+    Restores every ``HEAD``-tracked file under ``rel_dir`` and removes any new file
+    introduced by upstream under ``rel_dir`` so upstream never injects active workflows
+    and ``GITHUB_TOKEN`` pushes never touch ``.github/workflows/*``.
+    """
+    restored: list[str] = []
+    head_ls = _run_git(
+        repo_dir,
+        ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", rel_dir],
+        check=False,
+    )
+    head_paths = {
+        p.replace("\\", "/")
+        for p in head_ls.stdout.split("\0")
+        if p.strip()
+    }
+
+    idx_ls = _run_git(
+        repo_dir,
+        ["ls-files", "-z", "--", rel_dir],
+        check=False,
+    )
+    idx_paths = {
+        p.replace("\\", "/")
+        for p in idx_ls.stdout.split("\0")
+        if p.strip()
+    }
+
+    disk_paths: set[str] = set()
+    target_dir = repo_dir / rel_dir
+    if target_dir.exists():
+        for child in target_dir.rglob("*"):
+            if child.is_file() or child.is_symlink():
+                disk_paths.add(child.relative_to(repo_dir).as_posix())
+
+    for extra in sorted((idx_paths | disk_paths) - head_paths):
+        _run_git(repo_dir, ["rm", "-f", "--ignore-unmatch", "--", extra], check=True)
+        extra_file = repo_dir / extra
+        if extra_file.is_file() or extra_file.is_symlink():
+            extra_file.unlink()
+        restored.append(extra)
+
+    for head_path in sorted(head_paths):
+        _run_git(repo_dir, ["checkout", "HEAD", "--", head_path], check=True)
+        _run_git(repo_dir, ["add", "--", head_path], check=True)
+        restored.append(head_path)
+
+    return restored
+
+
 def auto_resolve_merge_tree(repo_dir: Path) -> dict[str, object]:
     """Auto-resolve fork-owned files, package metadata, and i18n .po/.mo files during a git merge."""
     resolved_files: list[str] = []
 
-    # 1. Restore all fork-owned files to HEAD ('ours') if they exist in HEAD.
+    # 1. Restore entire fork-owned directories (e.g. .github/workflows) and individual files to HEAD.
+    for rel_dir in FORK_OWNED_DIRS:
+        resolved_files.extend(_restore_fork_owned_dir(repo_dir, rel_dir))
+
     for rel_path in FORK_OWNED_FILES:
         if _git_head_exists(repo_dir, rel_path):
             _run_git(repo_dir, ["checkout", "HEAD", "--", rel_path], check=True)

@@ -331,27 +331,29 @@ jobs:
           }
           $title = "[Upstream Sync] $($env:TARGET_REF) — $reasonLabel"
 
-          # Idempotently create or update diagnostic Pull Request.
-          $existingPrLines = @(& gh pr list --repo "$env:GITHUB_REPOSITORY" --head "$diagBranch" --base "$env:TARGET_BRANCH" --state open --json number 2>$null)
-          $prListExit = $LASTEXITCODE
-          $existingPrJson = ($existingPrLines -join "`n").Trim()
-          if ($prListExit -eq 0 -and $existingPrJson) {
-            $existingPrs = @($existingPrJson | ConvertFrom-Json)
-            if ($existingPrs.Count -gt 0) {
-              $prNum = $existingPrs[0].number
-              & gh pr edit $prNum --repo "$env:GITHUB_REPOSITORY" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
-              Write-Host "Updated existing diagnostic PR #$prNum"
-            } else {
-              & gh pr create --repo "$env:GITHUB_REPOSITORY" --base "$env:TARGET_BRANCH" --head "$diagBranch" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
-              if ($LASTEXITCODE -ne 0) {
-                Write-Warning "gh pr create returned non-zero (ensure 'Allow GitHub Actions to create and approve pull requests' is enabled in Repo Settings -> Actions -> General)."
+          # Idempotently create or update diagnostic Pull Request when branch push succeeded.
+          if ($pushExit -eq 0) {
+            $existingPrLines = @(& gh pr list --repo "$env:GITHUB_REPOSITORY" --head "$diagBranch" --base "$env:TARGET_BRANCH" --state open --json number,url 2>$null)
+            $prListExit = $LASTEXITCODE
+            $existingPrJson = ($existingPrLines -join "`n").Trim()
+            if ($prListExit -eq 0 -and $existingPrJson) {
+              $existingPrs = @($existingPrJson | ConvertFrom-Json)
+              if ($existingPrs.Count -gt 0) {
+                $prNum = $existingPrs[0].number
+                & gh pr edit $prNum --repo "$env:GITHUB_REPOSITORY" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
+                Write-Host "Updated existing diagnostic PR #$prNum ($($existingPrs[0].url))"
+              } else {
+                & gh pr create --repo "$env:GITHUB_REPOSITORY" --base "$env:TARGET_BRANCH" --head "$diagBranch" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
+                if ($LASTEXITCODE -ne 0) {
+                  Write-Warning "gh pr create returned non-zero (ensure 'Allow GitHub Actions to create and approve pull requests' is enabled in Repo Settings -> Actions -> General)."
+                }
               }
             }
           }
 
-          # Idempotently create or update tracking Issue.
+          # Idempotently create or update tracking Issue (direct open-issue list avoids search index lag & quote escaping issues).
           $titlePrefix = "[Upstream Sync] $($env:TARGET_REF)"
-          $existingIssueLines = @(& gh issue list --repo "$env:GITHUB_REPOSITORY" --state open --search "`"$titlePrefix`" in:title" --json number,title 2>$null)
+          $existingIssueLines = @(& gh issue list --repo "$env:GITHUB_REPOSITORY" --state open --limit 100 --json number,title,url 2>$null)
           $issueListExit = $LASTEXITCODE
           $existingIssueJson = ($existingIssueLines -join "`n").Trim()
           if ($issueListExit -eq 0 -and $existingIssueJson) {
@@ -359,7 +361,7 @@ jobs:
             if ($issues.Count -gt 0) {
               $issueNum = $issues[0].number
               & gh issue edit $issueNum --repo "$env:GITHUB_REPOSITORY" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
-              Write-Host "Updated existing tracking Issue #$issueNum"
+              Write-Host "Updated existing tracking Issue #$issueNum ($($issues[0].url))"
             } else {
               & gh issue create --repo "$env:GITHUB_REPOSITORY" --title "$title" --body-file "$reportPath" 2>&1 | ForEach-Object { "$_" }
               if ($LASTEXITCODE -ne 0) {
@@ -370,8 +372,9 @@ jobs:
             Write-Warning "Skipping tracking Issue lookup/creation (Issues may be disabled in Repo Settings)."
           }
 
+          $pushSummary = if ($pushExit -eq 0) { "diagnostic branch '$diagBranch' pushed" } else { "diagnostic branch '$diagBranch' push failed (exit $pushExit)" }
           $ErrorActionPreference = 'Stop'
-          throw "Upstream sync for $($env:TARGET_REF) stopped due to $($env:SYNC_FAILURE_KIND); diagnostic branch '$diagBranch' pushed."
+          throw "Upstream sync for $($env:TARGET_REF) stopped due to $($env:SYNC_FAILURE_KIND); $pushSummary."
 
       - name: Prepare changelog, tag 4-part fork release, and push
         id: publish_tag

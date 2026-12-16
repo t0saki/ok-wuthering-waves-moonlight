@@ -1,12 +1,6 @@
 .github/workflows/*.lock.yml linguist-generated=true merge=ours
+.github/workflows/* merge=ours
+.github/workflows/** merge=ours
 pyappify.yml merge=ours
 deploy.txt merge=ours
-.github/workflows/build.yml merge=ours
-.github/workflows/test.yml merge=ours
-.github/workflows/mirrorchyan_uploading.yml merge=ours
-.github/workflows/mirrorchyan_release_note.yml merge=ours
-.github/workflows/sign_exe.yml merge=ours
-.github/workflows/close_stale_issues.yml merge=ours
-.github/workflows/sync_issue_labels.yml merge=ours
-.github/workflows/docs.yml merge=ours
 .github/scripts/generate_release_notes.py merge=ours
