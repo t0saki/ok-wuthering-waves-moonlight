@@ -238,8 +238,17 @@ jobs:
             Write-Warning "Wheelhouse pre-download exited with $LASTEXITCODE; falling back to profile mirror downloads."
           } else {
             $count = @(Get-ChildItem -Path $wheelhouse -Filter '*.whl' -File).Count
-            Write-Host "Pre-downloaded $count release wheels into $wheelhouse"
-            "PIP_FIND_LINKS=$wheelhouse" >> $env:GITHUB_ENV
+            python -m pip install --dry-run --ignore-installed --no-index --find-links $wheelhouse --no-deps -r requirements.txt
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "Pre-downloaded and verified $count offline release wheels in $wheelhouse"
+              "PIP_FIND_LINKS=$wheelhouse" >> $env:GITHUB_ENV
+              "PIP_NO_INDEX=1" >> $env:GITHUB_ENV
+            } else {
+              Write-Warning "Offline wheelhouse dry-run exited with $LASTEXITCODE; keeping online index fallback."
+              "PIP_FIND_LINKS=$wheelhouse" >> $env:GITHUB_ENV
+              "PIP_DEFAULT_TIMEOUT=120" >> $env:GITHUB_ENV
+              "PIP_RETRIES=10" >> $env:GITHUB_ENV
+            }
           }
 
       - name: Scrub inlined ok runtime identifiers
