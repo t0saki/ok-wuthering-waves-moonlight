@@ -2,6 +2,12 @@
 
 Release history starts at v3.0.0.
 
+## v3.8.31.1 (2026-12-16)
+- Added offline installers ending in `-http-update.exe`. They update from ZIP packages without Git or pip. The original installers remain available.
+- Portable packages now include `ok-ww.exe` alongside `ok-ww.cmd`. Users upgrading a CMD-only copy can run the CMD once to add the EXE.
+- Cloud browser play now supports 1080p, 900p and 720p. Optional compatibility mode limits repeated Esc presses while recovering from menus.
+- Account switching now checks for the Connect prompt before clicking and dismisses monthly card and reward popups that can block logout.
+
 ## v3.8.31 (2026-12-16)
 - Added offline installers ending in `-http-update.exe`. They update from ZIP packages without Git or pip. The original installers remain available.
 - Portable packages now include `ok-ww.exe` alongside `ok-ww.cmd`. Users upgrading a CMD-only copy can run the CMD once to add the EXE.
