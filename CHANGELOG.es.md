@@ -2,11 +2,16 @@
 
 El historial comienza en v3.0.0.
 
+<<<<<<< HEAD
 ## v3.8.31.1 (2026-12-16)
 - Se añadieron instaladores sin conexión que terminan en `-http-update.exe`. Se actualizan con paquetes ZIP sin Git ni pip. Los instaladores originales siguen disponibles.
 - Los paquetes portátiles incluyen `ok-ww.exe` y `ok-ww.cmd`. Si actualizas una versión que solo tenía el CMD, ejecútalo una vez para añadir el EXE.
 - El juego en la nube desde el navegador admite 1080p, 900p y 720p. El modo de compatibilidad opcional limita las pulsaciones repetidas de Esc al salir de los menús.
 - Al cambiar de cuenta, se comprueba el aviso de conexión antes de hacer clic y se cierran las ventanas del pase mensual y de recompensas que pueden impedir el cierre de sesión.
+=======
+## v3.8.32 (2026-12-18)
+- Si el juego está en chino tradicional, el inicio de sesión automático ahora reconoce «點擊連線» incluso cuando el OCR lo convierte en «点击联线».
+>>>>>>> v3.8.32
 
 ## v3.8.31 (2026-12-16)
 - Se añadieron instaladores sin conexión que terminan en `-http-update.exe`. Se actualizan con paquetes ZIP sin Git ni pip. Los instaladores originales siguen disponibles.
