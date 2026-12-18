@@ -14,9 +14,15 @@ class Globals:
         self.mini_map_arrow = None
         self.logged_in = False
         # DeviceManager shares this browser config and reads it when creating capture.
+<<<<<<< HEAD
         if og.config and og.config.get('browser'):
             from src.cloud_compat import apply_resolution
             apply_resolution(og.config['browser'])
+=======
+        if og.config.get('browser'):
+            from src.cloud_compat import apply_browser_settings
+            apply_browser_settings(og.config['browser'])
+>>>>>>> v3.8.34
 
     def on_show_main_window(self, main_window):
         from src.disguise import apply_window_disguise, bind_disguise_config_refresh
