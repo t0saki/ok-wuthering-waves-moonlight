@@ -198,6 +198,13 @@ class TestUpstreamSync(unittest.TestCase):
             ["v3.8.32.1", "v3.8.32", "v3.8.31.2", "v3.8.31.1", "v3.8.31"],
         )
 
+        self.assertFalse(sync_ci.has_fork_release_tag("v3.8.34", ["v3.8.31.1", "v3.8.31", "v3.8.34"]))
+        self.assertFalse(sync_ci.has_fork_release_tag("v3.8.34", ["v3.8.34.1-beta.1", "v3.8.34"]))
+        self.assertTrue(sync_ci.has_fork_release_tag("v3.8.34", ["v3.8.34.1", "v3.8.34"]))
+        self.assertTrue(sync_ci.has_fork_release_tag("v3.8.34-beta.1", ["v3.8.34.1-beta.1"]))
+        self.assertFalse(sync_ci.has_fork_release_tag("v3.8.34-beta.2", ["v3.8.34.1-beta.1"]))
+        self.assertTrue(sync_ci.has_fork_release_tag("v3.8.34-beta.2", ["v3.8.34.1"]))
+
     def test_clone_changelog_section_and_release_notes_integration(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -232,6 +239,33 @@ class TestUpstreamSync(unittest.TestCase):
             )
             self.assertIn("Updated ok-script to 3.0.30.", notes)
             self.assertIn("更新 ok-script 至 3.0.30。", notes)
+
+            # Simulate upstream releasing v3.8.32..v3.8.34 while fork had prepended v3.8.31.1
+            base_chg = (
+                "# Changelog\n\nRelease history starts at v3.0.0.\n\n"
+                "## v3.8.31 (2026-12-16)\n- Updated ok-script to 3.0.30.\n\n"
+                "## v3.8.30 (2026-12-14)\n- Older change.\n"
+            )
+            ours_chg = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+            theirs_chg = (
+                "# Changelog\n\nRelease history starts at v3.0.0.\n\n"
+                "## v3.8.34 (2026-12-18)\n- Fix revive and cloud opt-out.\n\n"
+                "## v3.8.32 (2026-12-18)\n- Fix zh-TW login prompt.\n\n"
+                "## v3.8.31 (2026-12-16)\n- Updated ok-script to 3.0.30.\n\n"
+                "## v3.8.30 (2026-12-14)\n- Older change.\n"
+            )
+            merged_chg = sync_ci.merge_changelog_text(ours_chg, theirs_chg, base_text=base_chg)
+            headings = [line for line in merged_chg.splitlines() if line.startswith("## ")]
+            self.assertEqual(
+                headings,
+                [
+                    "## v3.8.34 (2026-12-18)",
+                    "## v3.8.32 (2026-12-18)",
+                    "## v3.8.31.1 (2026-12-16)",
+                    "## v3.8.31 (2026-12-16)",
+                    "## v3.8.30 (2026-12-14)",
+                ],
+            )
 
     def test_polib_po_merge_and_deterministic_mo_compile(self):
         base_po = _build_po_text([("Daily Task", "日常任务"), ("Old String", "旧文本")])
@@ -376,9 +410,22 @@ class TestUpstreamSync(unittest.TestCase):
             self.assertEqual(mo_entries["Start"], "启动")
 
             _git(fork_dir, "commit", "-m", "Merge upstream v3.8.31")
+
+            # Before v3.8.31.1 is tagged (e.g. after manual conflict resolution merge),
+            # discover_upstream_target must still report needs_sync=True so sync-upstream.yml
+            # creates v3.8.31.1 and triggers build.yml.
+            disc_pre_tag = sync_ci.discover_upstream_target(fork_dir, remote="upstream")
+            self.assertTrue(disc_pre_tag["already_merged"])
+            self.assertFalse(disc_pre_tag["already_released"])
+            self.assertTrue(disc_pre_tag["needs_sync"])
+            self.assertEqual(disc_pre_tag["next_fork_tag"], "v3.8.31.1")
+
+            _git(fork_dir, "tag", "v3.8.31.1")
             disc_after = sync_ci.discover_upstream_target(fork_dir, remote="upstream")
             self.assertTrue(disc_after["already_merged"])
+            self.assertTrue(disc_after["already_released"])
             self.assertFalse(disc_after["needs_sync"])
+            self.assertEqual(disc_after["next_fork_tag"], "v3.8.31.2")
 
             disc_forced = sync_ci.discover_upstream_target(fork_dir, remote="upstream", force_release=True)
             self.assertTrue(disc_forced["needs_sync"])

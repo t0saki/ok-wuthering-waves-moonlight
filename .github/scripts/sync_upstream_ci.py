@@ -161,6 +161,56 @@ def select_target_upstream_tag(
     return ordered[0] if ordered else None
 
 
+def has_fork_release_tag(base_tag: str, existing_tags: Iterable[str]) -> bool:
+    """Return True if a 4-part fork release tag matching ``base_tag`` already exists."""
+    cleaned = base_tag.strip()
+    if not cleaned:
+        return False
+
+    four_base = _FORK_FOUR_PART_RE.match(cleaned)
+    if four_base:
+        base_key = version_tag_key(cleaned)
+        if base_key is None:
+            return cleaned in {t.strip() for t in existing_tags}
+        target_triplet = (int(four_base.group(1)), int(four_base.group(2)), int(four_base.group(3)))
+        for raw in existing_tags:
+            tag = raw.strip()
+            m = _FORK_FOUR_PART_RE.match(tag)
+            if not m:
+                continue
+            if (int(m.group(1)), int(m.group(2)), int(m.group(3))) != target_triplet:
+                continue
+            cand_key = version_tag_key(tag)
+            if cand_key is not None and cand_key >= base_key:
+                return True
+        return False
+
+    match = _UPSTREAM_TAG_RE.match(cleaned)
+    if not match:
+        return False
+
+    target_triplet = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    base_is_release = is_release_version_tag(cleaned)
+    base_key = version_tag_key(cleaned)
+    base_stage = base_key[4:] if base_key is not None else (_RELEASE_RANK, -1, "")
+
+    for raw in existing_tags:
+        tag = raw.strip()
+        m = _FORK_FOUR_PART_RE.match(tag)
+        if not m:
+            continue
+        if (int(m.group(1)), int(m.group(2)), int(m.group(3))) != target_triplet:
+            continue
+        if base_is_release:
+            if is_release_version_tag(tag):
+                return True
+        else:
+            cand_key = version_tag_key(tag)
+            if cand_key is not None and cand_key[4:] >= base_stage:
+                return True
+    return False
+
+
 def compute_next_fork_tag(upstream_tag: str, existing_tags: Iterable[str]) -> str:
     """Compute the next 4-part fork release tag v<MAJOR>.<MINOR>.<PATCH>.<N>.
 
@@ -341,6 +391,7 @@ def discover_upstream_target(
                 "base_tag": "",
                 "target_commit": "",
                 "already_merged": True,
+                "already_released": True,
                 "needs_sync": False,
                 "next_fork_tag": "",
             }
@@ -349,8 +400,9 @@ def discover_upstream_target(
         target_ref = selected
 
     already_merged = is_git_ancestor(repo_dir, commit, head_ref)
-    needs_sync = (not already_merged) or bool(force_release)
     local_tags = list_local_tags(repo_dir)
+    already_released = has_fork_release_tag(base_tag, local_tags) if base_tag else True
+    needs_sync = (not already_merged) or (not already_released) or bool(force_release)
     next_fork_tag = compute_next_fork_tag(base_tag, local_tags) if base_tag else ""
 
     return {
@@ -359,6 +411,7 @@ def discover_upstream_target(
         "base_tag": base_tag,
         "target_commit": commit,
         "already_merged": already_merged,
+        "already_released": already_released,
         "needs_sync": needs_sync,
         "next_fork_tag": next_fork_tag,
     }
@@ -687,6 +740,21 @@ def auto_resolve_merge_tree(repo_dir: Path) -> dict[str, object]:
                 if rel_mo in unmerged and rel_mo not in resolved_files:
                     resolved_files.append(rel_mo)
 
+    # 4. Auto-merge root CHANGELOG*.md add/add conflicts (preserving new upstream release
+    # sections at top and retaining 4-part fork release sections above their 3-part base).
+    unmerged = set(list_unmerged_files(repo_dir))
+    for rel_chg in sorted(unmerged):
+        p_chg = Path(rel_chg)
+        if p_chg.parent == Path(".") and p_chg.name.startswith("CHANGELOG") and p_chg.name.endswith(".md"):
+            base_chg = _git_stage_blob(repo_dir, 1, rel_chg)
+            ours_chg = _git_stage_blob(repo_dir, 2, rel_chg)
+            theirs_chg = _git_stage_blob(repo_dir, 3, rel_chg)
+            if ours_chg is not None and theirs_chg is not None:
+                merged_chg = merge_changelog_text(ours_chg, theirs_chg, base_text=base_chg)
+                (repo_dir / rel_chg).write_text(merged_chg, encoding="utf-8", newline="\n")
+                _run_git(repo_dir, ["add", "--", rel_chg], check=True)
+                resolved_files.append(rel_chg)
+
     remaining = list_unmerged_files(repo_dir)
     return {
         "resolved_files": sorted(set(resolved_files)),
@@ -698,6 +766,78 @@ def auto_resolve_merge_tree(repo_dir: Path) -> dict[str, object]:
 def _normalize_ver(token: str) -> str:
     cleaned = token.strip().strip("[]")
     return cleaned[1:] if cleaned.startswith(("v", "V")) else cleaned
+
+
+def _parse_changelog_sections(changelog_text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Split a CHANGELOG*.md file into ``(preamble, [(normalized_version, raw_section_block), ...])``."""
+    lines = changelog_text.splitlines()
+    first_heading_idx = next((i for i, line in enumerate(lines) if line.startswith("## ")), None)
+    if first_heading_idx is None:
+        return changelog_text.strip(), []
+
+    preamble = "\n".join(lines[:first_heading_idx]).strip()
+    sections: list[tuple[str, str]] = []
+    cur_ver = ""
+    cur_lines: list[str] = []
+
+    for line in lines[first_heading_idx:]:
+        if line.startswith("## "):
+            if cur_lines:
+                sections.append((cur_ver, "\n".join(cur_lines).strip()))
+            rest = line[3:].strip()
+            token = rest.split(maxsplit=1)[0] if rest else ""
+            cur_ver = _normalize_ver(token)
+            cur_lines = [line]
+        else:
+            cur_lines.append(line)
+
+    if cur_lines:
+        sections.append((cur_ver, "\n".join(cur_lines).strip()))
+    return preamble, sections
+
+
+def merge_changelog_text(
+    ours_text: str,
+    theirs_text: str,
+    base_text: str | None = None,
+) -> str:
+    """Merge ``ours`` and ``theirs`` CHANGELOG*.md texts in descending version order.
+
+    Keeps all upstream (``theirs``) sections intact and slots any fork-only sections
+    (such as 4-part ``## vX.Y.Z.N`` entries) right above the first older section.
+    """
+    ours_preamble, ours_sections = _parse_changelog_sections(ours_text)
+    theirs_preamble, theirs_sections = _parse_changelog_sections(theirs_text)
+    _, base_sections = _parse_changelog_sections(base_text) if base_text else ("", [])
+
+    theirs_vers = {ver for ver, _ in theirs_sections if ver}
+    base_vers = {ver for ver, _ in base_sections if ver}
+
+    fork_extra_sections: list[tuple[str, str]] = []
+    for ver, block in ours_sections:
+        if not ver or ver in theirs_vers:
+            continue
+        if ver not in base_vers or _FORK_FOUR_PART_RE.match(f"v{ver}") is not None:
+            fork_extra_sections.append((ver, block))
+
+    merged_sections: list[tuple[str, str]] = list(theirs_sections)
+    # Insert from oldest to newest so multiple fork entries for the same base keep descending order.
+    for ver, block in reversed(fork_extra_sections):
+        cand_key = version_tag_key(f"v{ver}")
+        if cand_key is None:
+            merged_sections.insert(0, (ver, block))
+            continue
+        insert_at = len(merged_sections)
+        for idx, (existing_ver, _) in enumerate(merged_sections):
+            existing_key = version_tag_key(f"v{existing_ver}") if existing_ver else None
+            if existing_key is not None and cand_key > existing_key:
+                insert_at = idx
+                break
+        merged_sections.insert(insert_at, (ver, block))
+
+    preamble = theirs_preamble or ours_preamble
+    blocks = ([preamble] if preamble else []) + [block for _, block in merged_sections if block]
+    return "\n\n".join(blocks) + "\n" if blocks else ""
 
 
 def extract_changelog_section_with_date(
