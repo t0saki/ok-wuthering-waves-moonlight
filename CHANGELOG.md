@@ -2,6 +2,10 @@
 
 Release history starts at v3.0.0.
 
+## v3.8.36.1 (2026-12-20)
+- When changing Echo main stats in the Simplified Chinese game, OK-WW now distinguishes CRIT Rate from CRIT DMG and stops if it cannot verify the selection.
+- In browser mode, daily tasks open the Battle Pass from the Terminal and skip rewards if the page cannot be verified.
+
 ## v3.8.36 (2026-12-20)
 - When changing Echo main stats in the Simplified Chinese game, OK-WW now distinguishes CRIT Rate from CRIT DMG and stops if it cannot verify the selection.
 - In browser mode, daily tasks open the Battle Pass from the Terminal and skip rewards if the page cannot be verified.
