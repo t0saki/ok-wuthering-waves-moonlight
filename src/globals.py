@@ -17,6 +17,9 @@ class Globals:
         if og.config and og.config.get('browser'):
             from src.cloud_compat import apply_browser_settings
             apply_browser_settings(og.config['browser'])
+            if og.config['browser']:
+                from src.cloud_window import monitor_cloud_window
+                monitor_cloud_window(exit_event)
 
     def on_show_main_window(self, main_window):
         from src.disguise import apply_window_disguise, bind_disguise_config_refresh
