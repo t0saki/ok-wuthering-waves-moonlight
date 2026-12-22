@@ -20,6 +20,8 @@ class Globals:
             if og.config['browser']:
                 from src.cloud_window import monitor_cloud_window
                 monitor_cloud_window(exit_event)
+                from src.cloud_input import monitor_cloud_cursor
+                monitor_cloud_cursor(exit_event)
 
     def on_show_main_window(self, main_window):
         from src.disguise import apply_window_disguise, bind_disguise_config_refresh
