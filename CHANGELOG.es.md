@@ -2,6 +2,9 @@
 
 El historial comienza en v3.0.0.
 
+## v4.0.0.1 (2026-12-23)
+- La Tarea Diaria cierra el aviso de recompensa gratuita con «Confirmar» y comprueba que se haya vuelto al pase de batalla antes de continuar. La vía de pago permanece bloqueada.
+
 ## v4.0.0 (2026-12-23)
 - La Tarea Diaria cierra el aviso de recompensa gratuita con «Confirmar» y comprueba que se haya vuelto al pase de batalla antes de continuar. La vía de pago permanece bloqueada.
 
