@@ -2,6 +2,10 @@
 
 Release history starts at v3.0.0.
 
+## v4.0.1.1 (2026-12-23)
+- When paired with just a healer, Aemeath now stays on the field and attacks whether or not she triggers her Intro Skill.
+- Fixed a crash that could occur when restarting Windows Graphics Capture (WGC).
+
 ## v4.0.1 (2026-12-23)
 - When paired with just a healer, Aemeath now stays on the field and attacks whether or not she triggers her Intro Skill.
 - Fixed a crash that could occur when restarting Windows Graphics Capture (WGC).

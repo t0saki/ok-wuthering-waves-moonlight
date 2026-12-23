@@ -2,6 +2,10 @@
 
 El historial comienza en v3.0.0.
 
+## v4.0.1.1 (2026-12-23)
+- Cuando su único compañero es un sanador, Aemeath ahora permanece en el campo y ataca tanto si activa su habilidad de Intro como si no.
+- Se corrigió un fallo que podía cerrar la aplicación al reiniciar Windows Graphics Capture (WGC).
+
 ## v4.0.1 (2026-12-23)
 - Cuando su único compañero es un sanador, Aemeath ahora permanece en el campo y ataca tanto si activa su habilidad de Intro como si no.
 - Se corrigió un fallo que podía cerrar la aplicación al reiniciar Windows Graphics Capture (WGC).
