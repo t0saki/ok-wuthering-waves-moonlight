@@ -2,6 +2,11 @@
 
 Release history starts at v3.0.0.
 
+## v4.0.4.1 (2026-12-31)
+- Fixed the cloud game browser closing right after launch in v4.0.3 (#2005).
+- When the reward chest in a domain cannot be reached after two tries, the run now leaves the domain and retries within the existing limit instead of ending the task with an error (#2001).
+- When Cultivation Target cannot run, the notification now says whether Simplified Chinese was not detected from the game window title or the task was not loaded. Daily Task still farms Tacet Suppression instead.
+
 ## v4.0.4 (2026-12-31)
 - Fixed the cloud game browser closing right after launch in v4.0.3 (#2005).
 - When the reward chest in a domain cannot be reached after two tries, the run now leaves the domain and retries within the existing limit instead of ending the task with an error (#2001).
