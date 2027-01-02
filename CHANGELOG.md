@@ -2,6 +2,11 @@
 
 Release history starts at v3.0.0.
 
+## v4.0.8.1 (2027-01-02)
+- Moved Square Up: Game of Fate from Trigger Tasks to a manual one-time event task directly below Daily Task. Click Run, then open the challenge page or enter a match to let the task take over and stop after the results.
+- Handled the curio tutorial overlay prompts during Square Up matches.
+- Known limitation: Auto Loadout may still fail to read which preset is in use during setup; if that happens, enter the match manually so the task can take over.
+
 ## v4.0.8 (2027-01-02)
 - Moved Square Up: Game of Fate from Trigger Tasks to a manual one-time event task directly below Daily Task. Click Run, then open the challenge page or enter a match to let the task take over and stop after the results.
 - Handled the curio tutorial overlay prompts during Square Up matches.

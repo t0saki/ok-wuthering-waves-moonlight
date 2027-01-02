@@ -2,6 +2,11 @@
 
 El historial comienza en v3.0.0.
 
+## v4.0.8.1 (2027-01-02)
+- Se movió Square Up: Game of Fate (duelo de dados) de tareas automáticas a una tarea manual única de evento situada justo debajo de Tarea Diaria. Pulsa Ejecutar y abre la página del desafío o entra en una partida para que la tarea tome el control y termine tras los resultados.
+- Se añadió el manejo de los avisos del tutorial de curiosidades durante las partidas de Square Up.
+- Limitación conocida: la configuración automática puede seguir sin leer qué conjunto está en uso durante la preparación; si ocurre, entra manualmente en la partida para que la tarea tome el control.
+
 ## v4.0.8 (2027-01-02)
 - Se movió Square Up: Game of Fate (duelo de dados) de tareas automáticas a una tarea manual única de evento situada justo debajo de Tarea Diaria. Pulsa Ejecutar y abre la página del desafío o entra en una partida para que la tarea tome el control y termine tras los resultados.
 - Se añadió el manejo de los avisos del tutorial de curiosidades durante las partidas de Square Up.
